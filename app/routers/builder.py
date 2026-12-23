@@ -519,6 +519,11 @@ def capabilities(request: Request):
     platforms = executable_service.toolchain_status()
     media_caps = media_service.capabilities()
     web = research_service.web_status()
+    import os as _os
+    mfa_configured = bool(_os.environ.get("PANDORA_MFA_ENCRYPTION_KEY"))
+    backup_configured = bool(_os.environ.get("PANDORA_BACKUP_KEY")) and bool(
+        _os.environ.get("PANDORA_BACKUP_DIR")
+        or _os.environ.get("PANDORA_BACKUP_S3_BUCKET"))
     caps = [
         {"id": "chat", "name": "Conversar", "status":
             "available" if ai_on else "unavailable",
@@ -653,6 +658,47 @@ def capabilities(request: Request):
          "method": "GET",
          "description": "Prompts salvos, categorias, favoritos e uso.",
          "reason": None},
+        {"id": "workspaces", "name": "Workspaces", "status": "available",
+         "endpoint": "/api/v1/workspaces", "method": "GET",
+         "description": "Multi-workspace com workspace ativo persistido "
+                        "e command palette (Ctrl+K).",
+         "reason": None},
+        {"id": "local_ai", "name": "IA local", "status": "available",
+         "endpoint": "/api/v1/local-ai", "method": "GET",
+         "description": "Endpoint de IA do próprio usuário "
+                        "(Ollama/LM Studio); chave nunca armazenada.",
+         "reason": None,
+         "stage": "depende do servidor local do usuário estar no ar"},
+        {"id": "extensions", "name": "Extensões", "status": "available",
+         "endpoint": "/api/v1/extensions", "method": "GET",
+         "description": "Extensões declarativas com permissões "
+                        "aprovadas pelo usuário.",
+         "reason": None},
+        {"id": "quality", "name": "Qualidade e performance",
+         "status": "available", "endpoint": "/api/v1/quality/checks",
+         "method": "GET",
+         "description": "Quality Engine, Performance Lab e "
+                        "observabilidade (OWNER).",
+         "reason": None},
+        {"id": "mfa", "name": "MFA do OWNER",
+         "status": "available" if mfa_configured else "unavailable",
+         "endpoint": "/api/v1/auth/mfa/status", "method": "GET",
+         "description": "TOTP + códigos de recuperação; só exige "
+                        "código de quem ativou.",
+         "reason": None if mfa_configured else
+                   "Chave PANDORA_MFA_ENCRYPTION_KEY não configurada no "
+                   "servidor; setup responde 503 honesto.",
+         "stage": "ativação é escolha do OWNER na tela de Segurança"},
+        {"id": "backup", "name": "Backup criptografado",
+         "status": "available" if backup_configured else "unavailable",
+         "endpoint": None, "method": None,
+         "description": "Backup SQLite+storage criptografado com "
+                        "restore testado (CLI/agendado na VM).",
+         "reason": None if backup_configured else
+                   "PANDORA_BACKUP_KEY e/ou destino fora da VM "
+                   "(PANDORA_BACKUP_DIR) não configurados; backup "
+                   "agendado só roda com chave e destino fora da VM.",
+         "stage": "chave guardada fora da VM, cópia com o David"},
         {"id": "notifications", "name": "Notificações",
          "status": "available", "endpoint": "/api/v1/notifications",
          "method": "GET",

@@ -26,6 +26,9 @@
           <input id="login-password" name="current-password" type="password" autocomplete="current-password" required minlength="8" maxlength="200">
         </label>
         <label class="show-pass"><input id="login-show-password" type="checkbox"> Mostrar senha</label>
+        <label id="login-mfa-label" hidden>Código MFA (aplicativo autenticador ou recuperação)
+          <input id="login-mfa-code" name="mfa-code" type="text" autocomplete="one-time-code" maxlength="32" inputmode="numeric">
+        </label>
         <p id="login-error" class="form-error" role="alert" hidden></p>
         <p id="login-ok" class="form-ok" role="status" hidden></p>
         <button id="login-submit" class="btn btn-primary btn-block" type="submit">Entrar</button>
@@ -194,5 +197,6 @@
   <div id="toast" class="toast" role="status" hidden></div>
 </div>
 <script src="/app.js"></script>
+<script src="/assets/command-palette.js"></script>
 </body>
 </html>

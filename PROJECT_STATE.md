@@ -26,8 +26,13 @@ porta 8810 atrás do Caddy). Repo privado `keday49c/pandora-astra`.
 
 ## Fila restante
 
-Transcrição whisper local; toolchain APK; .app (exige Mac);
-multi-workspace; editor visual de flows; command palette; IA local;
-extensões; quality/performance lab; backup de produto com restore;
-instalador; CNPJ nos termos; MFA OWNER; 1ª transação real controlada;
+Transcrição whisper local; toolchain APK; .app (exige Mac); editor
+visual de flows; marketplace de extensões; melhoria automática;
+alertas externos; instalador; CNPJ nos termos; ativação MFA pelo
+David; destino externo do backup; 1ª transação real controlada;
 homologação visual do David.
+
+Também ligados: multi-workspace + command palette, IA local, extensões,
+MFA TOTP OWNER + verificação de e-mail, backup criptografado (restore
+testado; agendado só com chave+destino fora da VM), quality/performance/
+observabilidade.

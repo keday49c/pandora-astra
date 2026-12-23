@@ -204,6 +204,7 @@ async function api(path, options = {}) {
       (typeof data?.detail === "string" ? data.detail : null) || `Erro HTTP ${resp.status}`;
     const err = new Error(message);
     err.status = resp.status;
+    err.code = data?.error?.error_code || null;
     throw err;
   }
   return data;
@@ -263,7 +264,8 @@ $("#login-form").addEventListener("submit", async (ev) => {
   try {
     await api("/api/v1/auth/login", {
       method: "POST",
-      body: JSON.stringify({ email: $("#login-email").value.trim(), password: $("#login-password").value }),
+      body: JSON.stringify({ email: $("#login-email").value.trim(), password: $("#login-password").value,
+        mfa_code: $("#login-mfa-code")?.value.trim() || null }),
     });
     okEl.textContent = "Entrando…"; okEl.hidden = false;
     history.replaceState(null, "", "/");
@@ -272,7 +274,14 @@ $("#login-form").addEventListener("submit", async (ev) => {
       errEl.hidden = false; okEl.hidden = true;
     }
   } catch (err) {
-    errEl.textContent = err.message; errEl.hidden = false;
+    if (err.code === "mfa_required") {
+      $("#login-mfa-label").hidden = false;
+      $("#login-mfa-code").focus();
+      errEl.textContent = "Esta conta tem MFA ativo. Digite o código do aplicativo autenticador (ou um código de recuperação) e entre de novo.";
+    } else {
+      errEl.textContent = err.message;
+    }
+    errEl.hidden = false;
   } finally {
     loginSubmitting = false; btn.disabled = false; btn.textContent = "Entrar";
   }
@@ -3280,6 +3289,63 @@ async function renderStudios() {
         <button class="btn btn-primary" id="office-export" type="button">Exportar e baixar</button>
         <div id="office-result" class="studio-result"></div>
       </section>
+      <section class="panel-box" id="studio-workspaces">
+        <h3>Workspaces</h3>
+        <p class="muted small">Vários espaços de trabalho; projetos e
+          conversas novos nascem no workspace ativo. Atalho: Ctrl+K.</p>
+        <div id="ws-list" class="studio-result"></div>
+        <label class="field">Novo workspace
+          <input id="ws-name" maxlength="120" placeholder="Ex.: Cliente X"></label>
+        <button class="btn btn-primary" id="ws-create" type="button">Criar e ativar</button>
+      </section>
+
+      <section class="panel-box" id="studio-local-ai">
+        <h3>IA local</h3>
+        <p class="muted small">Conecte um servidor de IA seu (Ollama/LM
+          Studio, API compatível). A chave, se houver, vai só na requisição
+          e nunca é guardada.</p>
+        <label class="field">Nome
+          <input id="lai-name" maxlength="80" placeholder="Meu Ollama"></label>
+        <label class="field">Endereço base
+          <input id="lai-url" maxlength="300" placeholder="http://localhost:11434/v1"></label>
+        <label class="field">Modelo padrão
+          <input id="lai-model" maxlength="200" placeholder="llama3.1"></label>
+        <button class="btn btn-primary" id="lai-create" type="button">Cadastrar endpoint</button>
+        <div id="lai-list" class="studio-result"></div>
+      </section>
+
+      <section class="panel-box" id="studio-extensions">
+        <h3>Extensões</h3>
+        <p class="muted small">Extensões declarativas com permissões
+          aprovadas por você (sem código arbitrário no servidor).</p>
+        <button class="btn" id="ext-example" type="button">Ver manifesto de exemplo</button>
+        <div id="ext-list" class="studio-result"></div>
+      </section>
+
+      <section class="panel-box" id="studio-security">
+        <h3>Segurança (MFA e e-mail)</h3>
+        <div id="mfa-status" class="studio-result">
+          <p class="muted small">Consultando estado…</p></div>
+        <label class="field">Sua senha (para ativar/desativar MFA)
+          <input id="mfa-password" type="password" autocomplete="current-password"></label>
+        <label class="field">Código do autenticador
+          <input id="mfa-code" maxlength="32" inputmode="numeric"></label>
+        <div class="row-actions" style="flex-wrap:wrap">
+          <button class="btn" id="mfa-setup" type="button">Configurar MFA (OWNER)</button>
+          <button class="btn btn-primary" id="mfa-enable" type="button">Ativar MFA</button>
+          <button class="btn" id="mfa-disable" type="button">Desativar</button>
+          <button class="btn" id="email-resend" type="button">Reenviar verificação de e-mail</button>
+        </div>
+        <div id="mfa-result" class="studio-result"></div>
+      </section>
+
+      <section class="panel-box" id="studio-quality">
+        <h3>Qualidade e performance</h3>
+        <p class="muted small">Avaliação de qualidade dos seus projetos e,
+          para o OWNER, performance/observabilidade do servidor.</p>
+        <button class="btn btn-primary" id="quality-checks" type="button">Ver verificações de qualidade</button>
+        <div id="quality-result" class="studio-result"></div>
+      </section>
     </div>`;
 
   const busy = async (btn, fn) => {
@@ -3509,6 +3575,158 @@ async function renderStudios() {
           download="documento.${format}">Baixar ${format.toUpperCase()}</a>`;
   }));
 
+
+  const loadWorkspaces = async () => {
+    try {
+      const data = await api(`${API}/workspaces`);
+      const list = data.workspaces || [];
+      $("#ws-list").innerHTML = list.length
+        ? `<div class="list">${list.map((w) => `
+            <div class="row-item"><span class="grow">
+              <strong>${esc(w.name)}</strong>
+              ${w.is_active ? `<span class="badge completed">ativo</span>` : ""}
+            </span>
+            ${w.is_active ? "" : `<button class="btn btn-sm" data-ws-switch="${w.id}" type="button">Ativar</button>`}
+            </div>`).join("")}</div>`
+        : `<p class="muted small">Nenhum workspace.</p>`;
+      document.querySelectorAll("[data-ws-switch]").forEach((b) =>
+        b.addEventListener("click", async () => {
+          await api(`${API}/workspaces/${b.dataset.wsSwitch}/switch`,
+            { method: "POST" });
+          toast("Workspace ativo trocado.");
+          loadWorkspaces();
+        }));
+    } catch (err) { $("#ws-list").textContent = err.message; }
+  };
+  loadWorkspaces();
+  $("#ws-create").addEventListener("click", (e) => busy(e.target, async () => {
+    const name = $("#ws-name").value.trim();
+    if (!name) throw new Error("Informe o nome do workspace.");
+    await api(`${API}/workspaces`, {
+      method: "POST", body: JSON.stringify({ name, switch: true }),
+    });
+    toast("Workspace criado e ativado.");
+    loadWorkspaces();
+  }));
+
+  const loadLocalAi = async () => {
+    try {
+      const data = await api(`${API}/local-ai`);
+      const list = data.endpoints || data.items || [];
+      $("#lai-list").innerHTML = list.length
+        ? `<div class="list">${list.map((ep) => `
+            <div class="row-item"><span class="grow">
+              <strong>${esc(ep.name)}</strong>
+              <span class="muted small">${esc(ep.base_url)} · ${esc(ep.default_model || "")}</span>
+            </span>
+            <button class="btn btn-sm" data-lai-test="${ep.id}" type="button">Testar</button>
+            </div>`).join("")}</div>`
+        : `<p class="muted small">Nenhum endpoint local cadastrado.</p>`;
+      document.querySelectorAll("[data-lai-test]").forEach((b) =>
+        b.addEventListener("click", async () => {
+          try {
+            const r = await api(
+              `${API}/local-ai/endpoints/${b.dataset.laiTest}/test`,
+              { method: "POST" });
+            toast(r.message || "Endpoint respondeu.");
+          } catch (err) { toast(err.message); }
+        }));
+    } catch (err) { $("#lai-list").textContent = err.message; }
+  };
+  loadLocalAi();
+  $("#lai-create").addEventListener("click", (e) => busy(e.target, async () => {
+    await api(`${API}/local-ai/endpoints`, {
+      method: "POST",
+      body: JSON.stringify({
+        name: $("#lai-name").value.trim(),
+        base_url: $("#lai-url").value.trim(),
+        default_model: $("#lai-model").value.trim(),
+        make_default: true,
+      }),
+    });
+    toast("Endpoint local cadastrado.");
+    loadLocalAi();
+  }));
+
+  const loadExtensions = async () => {
+    try {
+      const data = await api(`${API}/extensions`);
+      const list = data.extensions || data.items || [];
+      $("#ext-list").innerHTML = list.length
+        ? `<div class="list">${list.map((x) => `
+            <div class="row-item"><span class="grow">
+              <strong>${esc(x.name || x.id)}</strong>
+              <span class="badge">${x.enabled ? "ativa" : "desativada"}</span>
+            </span></div>`).join("")}</div>`
+        : `<p class="muted small">Nenhuma extensão instalada.</p>`;
+    } catch (err) { $("#ext-list").textContent = err.message; }
+  };
+  loadExtensions();
+  $("#ext-example").addEventListener("click", (e) => busy(e.target, async () => {
+    const data = await api(`${API}/extensions/example`);
+    $("#ext-list").innerHTML =
+      `<pre class="studio-pre">${esc(JSON.stringify(data.manifest, null, 2))}</pre>`;
+  }));
+
+  const loadMfa = async () => {
+    try {
+      const st = await api(`${API}/auth/mfa/status`);
+      $("#mfa-status").innerHTML = `
+        <p>MFA: <strong>${st.enabled ? "ativo" : "não ativado"}</strong>
+        ${st.is_owner ? "" : `<span class="muted small">(configuração é do OWNER)</span>`}<br>
+        E-mail verificado: <strong>${st.email_verified ? "sim" : "não"}</strong></p>`;
+    } catch (err) { $("#mfa-status").textContent = err.message; }
+  };
+  loadMfa();
+  const mfaBody = () => ({
+    password: $("#mfa-password").value,
+    code: $("#mfa-code").value.trim(),
+  });
+  $("#mfa-setup").addEventListener("click", (e) => busy(e.target, async () => {
+    const data = await api(`${API}/auth/mfa/setup`, {
+      method: "POST", body: JSON.stringify({ password: $("#mfa-password").value }),
+    });
+    $("#mfa-result").innerHTML = `
+      <p>Adicione no autenticador (mostrado uma única vez):</p>
+      <pre class="studio-pre">${esc(data.secret_base32 || "")}
+${esc(data.otpauth_uri || "")}</pre>
+      <p class="muted small">Depois digite o código gerado e clique em Ativar MFA.</p>`;
+  }));
+  $("#mfa-enable").addEventListener("click", (e) => busy(e.target, async () => {
+    const data = await api(`${API}/auth/mfa/enable`, {
+      method: "POST", body: JSON.stringify(mfaBody()),
+    });
+    $("#mfa-result").innerHTML = `
+      <p><strong>MFA ativo.</strong> Guarde os códigos de recuperação
+        (mostrados uma única vez):</p>
+      <pre class="studio-pre">${esc((data.recovery_codes || []).join("\n"))}</pre>`;
+    loadMfa();
+  }));
+  $("#mfa-disable").addEventListener("click", (e) => busy(e.target, async () => {
+    await api(`${API}/auth/mfa/disable`, {
+      method: "POST", body: JSON.stringify(mfaBody()),
+    });
+    toast("MFA desativado.");
+    loadMfa();
+  }));
+  $("#email-resend").addEventListener("click", (e) => busy(e.target, async () => {
+    const data = await api(`${API}/auth/email-verification/resend`,
+      { method: "POST" });
+    toast(data.message || "Verificação enviada.");
+  }));
+
+  $("#quality-checks").addEventListener("click", (e) => busy(e.target, async () => {
+    const data = await api(`${API}/quality/checks`);
+    const checks = data.checks || data.items || [];
+    $("#quality-result").innerHTML = checks.length
+      ? `<div class="list">${checks.map((c) => `
+          <div class="row-item"><span class="grow">
+            <strong>${esc(c.name || c.id)}</strong>
+            <span class="muted small">${esc(c.description || "")}</span>
+          </span></div>`).join("")}</div>`
+      : `<pre class="studio-pre">${esc(JSON.stringify(data, null, 2).slice(0, 3000))}</pre>`;
+  }));
+
   if (state.studioSection) {
     document.getElementById(state.studioSection)
       ?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -3646,6 +3864,16 @@ async function loadExecutablePanel(projectId) {
 }
 
 async function boot() {
+  if (location.pathname === "/verificar-email") {
+    const token = new URLSearchParams(location.search).get("token") || "";
+    showOnly("#login-view");
+    try {
+      const r = await api("/api/v1/auth/email-verification/confirm", {
+        method: "POST", body: JSON.stringify({ token }) });
+      toast(r.message || "E-mail verificado. Entre na sua conta.");
+    } catch (err) { toast(err.message); }
+    history.replaceState(null, "", "/entrar");
+  }
   if (location.pathname === "/confirmar-email") {
     const token = new URLSearchParams(location.search).get("token") || "";
     showOnly("#login-view");
@@ -3751,9 +3979,17 @@ $("#reset-form").addEventListener("submit", async (ev) => {
   btn.disabled = true;
   btn.textContent = "Salvando…";
   try {
-    await api("/api/v1/auth/reset-password", {
+    const resetResult = await api("/api/v1/auth/reset-password", {
       method: "POST", body: JSON.stringify({ token, password }),
     });
+    if (resetResult?.mfa_required) {
+      okEl.textContent = resetResult.message;
+      okEl.hidden = false;
+      history.replaceState(null, "", "/entrar");
+      showOnly("#login-view");
+      $("#login-mfa-label").hidden = false;
+      return;
+    }
     okEl.textContent = "Senha redefinida. Entrando…";
     okEl.hidden = false;
     history.replaceState(null, "", "/"); // tira o token da barra de endereço
@@ -3795,6 +4031,7 @@ if (location.pathname === "/redefinir-senha") {
 
 /* Sino de notificações + PWA (service worker só da casca pública). */
 $("#btn-notifications")?.addEventListener("click", () => navigate("notifications"));
+window.PandoraNavigate = navigate;
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
     navigator.serviceWorker.register("/sw.js").catch(() => {});

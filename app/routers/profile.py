@@ -401,6 +401,27 @@ def delete_account(payload: DeleteAccountIn, request: Request, response: Respons
         ("DELETE FROM workspaces WHERE owner_id=?", (uid,)),
         ("DELETE FROM users WHERE id=?", (uid,)),
     ]
+    # Tabelas aditivas dos módulos novos (só apaga se existirem).
+    for table, column in (
+            ("email_verifications", "user_id"), ("user_mfa", "user_id"),
+            ("mfa_recovery_codes", "user_id"),
+            ("user_active_workspace", "user_id"),
+            ("local_ai_endpoints", "user_id"),
+            ("extension_invocations", "user_id"),
+            ("user_extensions", "user_id"),
+            ("notifications", "user_id"),
+            ("notification_preferences", "user_id"),
+            ("music_tracks", "owner_id"), ("studio3d_scenes", "owner_id"),
+            ("collab_invites", "inviter_id"), ("collab_members", "user_id"),
+            ("designs", "owner_id"), ("brand_kits", "owner_id")):
+        exists = db.query_one(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
+            (table,))
+        if exists:
+            try:
+                db.execute(f"DELETE FROM {table} WHERE {column}=?", (uid,))
+            except Exception:
+                pass
     for sql, params in statements:
         db.execute(sql, params)
     response.delete_cookie(SESSION_COOKIE, path="/")

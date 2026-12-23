@@ -15,13 +15,15 @@ from fastapi.staticfiles import StaticFiles
 from . import db
 from .config import Settings, load_settings
 from .routers import (admin, artifacts, auth, billing, builder, conversations,
-                      design, executable, flow, images, media, memories, misc,
-                      music, notifications, office, profile, projects,
-                      research, studio3d)
+                      design, executable, extensions, flow, images, local_ai,
+                      media, memories, mfa, misc, music, notifications,
+                      office, profile, projects, quality, research,
+                      studio3d, workspaces)
 from .security import SESSION_COOKIE, user_for_token
 from .services import automations as automations_service
 from .services import executable as executable_service
 from .services import image_gen as image_gen_service
+from .services.observability import ObservabilityMiddleware
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = BASE_DIR / "frontend"
@@ -70,6 +72,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         description="API versionada do Pandora Astra (v0.6: Builder, imagem SDXL, vídeo/voz, design, música, 3D, pesquisa, flows, office, notificações e executáveis).",
     )
     app.state.settings = settings
+    app.add_middleware(ObservabilityMiddleware)
 
     @app.middleware("http")
     async def security_and_csrf(request: Request, call_next):
@@ -128,6 +131,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             or path.startswith("/api/v1/admin") or path.startswith("/api/v1/webhooks")
             or path in {"/", "/entrar", "/login", "/cadastro", "/recuperar-senha",
                         "/redefinir-senha", "/termos", "/privacidade", "/confirmar-email",
+                        "/verificar-email",
                         "/styles.css", "/app.js", "/manifest.webmanifest",
                         "/sw.js", "/offline.html"}
             or path.startswith("/assets/")
@@ -153,16 +157,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(HTTPException)
     async def http_error(request: Request, exc: HTTPException):
-        return JSONResponse(
-            status_code=exc.status_code,
-            content={
-                "error": {
-                    "code": exc.status_code,
-                    "message": str(exc.detail),
-                    "request_id": getattr(request.state, "request_id", None),
-                }
-            },
-        )
+        detail = exc.detail
+        content = {"error": {
+            "code": exc.status_code,
+            "message": (detail.get("message", "")
+                        if isinstance(detail, dict) else str(detail)),
+            "request_id": getattr(request.state, "request_id", None)}}
+        if isinstance(detail, dict) and detail.get("code"):
+            content["error"]["error_code"] = detail["code"]
+        return JSONResponse(status_code=exc.status_code, content=content,
+                            headers=getattr(exc, "headers", None))
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError):
@@ -226,6 +230,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(notifications.router)
     app.include_router(research.router)
     app.include_router(studio3d.router)
+    app.include_router(workspaces.router)
+    app.include_router(local_ai.router)
+    app.include_router(extensions.router)
+    app.include_router(mfa.router)
+    app.include_router(quality.router)
+    app.include_router(quality.observability_router)
 
     if FRONTEND_DIR.is_dir():
         app.mount(
@@ -248,6 +258,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         @app.get("/admin", include_in_schema=False)
         @app.get("/perfil", include_in_schema=False)
         @app.get("/confirmar-email", include_in_schema=False)
+        @app.get("/verificar-email", include_in_schema=False)
         def index():
             return FileResponse(FRONTEND_DIR / "index.html", headers=NO_STORE)
 

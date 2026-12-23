@@ -36,4 +36,9 @@ David pendente. Estado detalhado em STATUS.md/PROJECT_STATE.md.
 | F27 | Office/Pesquisa | Export DOCX/XLSX/PPTX/PDF/CSV, prompts, pesquisa documental | P1 | ligado v0.6 | — | sim |
 | F28 | Executável | Windows .exe / Android .apk / macOS .app | P1 | ligado v0.6; macOS unavailable sem Mac, APK conforme toolchain | PyInstaller/SDK | sim |
 | F29 | Produto | Notificações + PWA (manifest/SW/offline) | P1 | ligado v0.6 | — | sim |
-| F30 | Fila | Whisper, APK toolchain, multi-workspace, editor visual, command palette, IA local, extensões, quality/performance/backup, instalador | P2 | pendente com etapa (STATUS.md) | — | — |
+| F30 | Plataforma | Multi-workspace + command palette Ctrl+K | P1 | ligado v0.6 | — | sim |
+| F31 | Plataforma | IA local (endpoint do usuário) + extensões declarativas | P1 | ligado v0.6 | servidor do usuário | sim |
+| F32 | Segurança | MFA TOTP OWNER + verificação de e-mail | P0 | ligado v0.6; ativação é do David | chave env VM | sim |
+| F33 | Ops | Backup criptografado + restore testado | P0 | ligado; agendado só com chave+destino fora da VM | chave/destino | sim |
+| F34 | Qualidade | Quality Engine + Performance Lab + observabilidade | P1 | ligado v0.6 | — | sim |
+| F35 | Fila | Whisper, APK toolchain, editor visual, marketplace, melhoria automática, alertas, instalador | P2 | pendente com etapa (STATUS.md) | — | — |

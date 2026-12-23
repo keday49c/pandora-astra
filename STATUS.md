@@ -52,10 +52,9 @@ em todos os serviços, com ledger e reembolso em falha.
 1. Transcrição: instalar/provar whisper local na VM.
 2. APK: toolchain Android (JDK 17 + SDK) na VM, se o David aprovar o
    espaço; .app macOS: exige Mac — indisponível até lá.
-3. Multi-workspace, editor visual de flows, command palette (⌘K).
-4. IA local (LLM na VM), extensões/marketplace.
-5. Quality/performance lab, melhoria automática, observabilidade
-   (OTel/alertas), backup de produto com restore testado, instalador.
-6. CNPJ/razão social/endereço nos termos (David fornece, nunca inventar),
-   MFA do OWNER, 1ª transação real controlada (David autoriza o valor),
-   homologação visual do David por tela.
+3. Editor visual de flows; marketplace público de extensões.
+4. Melhoria automática, alertas externos de observabilidade, instalador.
+5. CNPJ/razão social/endereço nos termos (David fornece, nunca inventar),
+   ativação do MFA pelo David, destino externo do backup agendado,
+   1ª transação real controlada (David autoriza o valor), homologação
+   visual do David por tela.

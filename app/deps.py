@@ -33,13 +33,14 @@ def request_id(request: Request) -> str:
 
 
 def workspace_of(user) -> int:
-    from . import db
+    """Workspace ATIVO do usuário (multi-workspace, seção 43).
 
-    row = db.query_one(
-        "SELECT id FROM workspaces WHERE owner_id = ? ORDER BY id LIMIT 1",
-        (user["id"],),
-    )
-    return int(row["id"])
+    Delega para services.workspaces: projetos/conversas novos nascem no
+    workspace ativo persistido; sem preferência, o mais antigo não
+    arquivado (comportamento anterior preservado)."""
+    from .services.workspaces import active_workspace_id
+
+    return active_workspace_id(user)
 
 
 def public_user(user) -> dict:

@@ -4,3 +4,4 @@ httpx==0.28.1
 pydantic==2.11.7
 python-multipart==0.0.37
 Pillow==12.3.0
+cryptography==46.0.3

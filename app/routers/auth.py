@@ -86,6 +86,7 @@ class RegisterIn(BaseModel):
 
 class LoginIn(BaseModel):
     email: str = Field(max_length=200)
+    mfa_code: str | None = Field(default=None, max_length=32)
     password: str = Field(max_length=200)
 
 
@@ -104,7 +105,8 @@ def _set_cookie(response: Response, request: Request, token: str) -> None:
 
 
 @router.post("/register", status_code=201)
-def register(payload: RegisterIn, request: Request, response: Response):
+def register(payload: RegisterIn, request: Request, response: Response,
+             background: BackgroundTasks):
     if not _auth_allowed(f"register:{_client_ip(request)}", REGISTER_MAX_PER_IP):
         raise HTTPException(status_code=429, detail="Muitas tentativas. Aguarde alguns minutos.")
     email = payload.email.strip().lower()
@@ -137,7 +139,21 @@ def register(payload: RegisterIn, request: Request, response: Response):
     token = create_session(user_id, get_settings(request).session_ttl_hours)
     _set_cookie(response, request, token)
     user = db.query_one("SELECT * FROM users WHERE id = ?", (user_id,))
+    background.add_task(_send_verification, get_settings(request), user)
     return {"user": public_user(user), "workspace_id": workspace_id}
+
+
+def _send_verification(settings, user_row) -> None:
+    """Verificação de e-mail em background; login nunca é bloqueado por
+    e-mail não verificado (status exposto, reenvio no perfil)."""
+    from ..services import mfa as mfa_service
+    try:
+        token = mfa_service.create_email_verification(
+            user_row, enforce_rate_limit=False)
+        mfa_service.send_verification_email(settings, user_row, token)
+    except Exception:  # noqa: BLE001 - nada é fingido; reenvio disponível
+        log.warning("verificação de e-mail não enviada (usuário %s)",
+                    user_row["id"])
 
 
 @router.post("/login")
@@ -161,6 +177,15 @@ def login(payload: LoginIn, request: Request, response: Response):
         raise HTTPException(
             status_code=403,
             detail="Conta bloqueada. Fale com o suporte: usaesuporte@gmail.com.")
+    # MFA só exige código de quem ativou (nunca trava quem não ativou).
+    from ..services import mfa as mfa_service
+    try:
+        mfa_service.assert_login_mfa(user, payload.mfa_code)
+    except mfa_service.MfaRequired as exc:
+        raise HTTPException(status_code=401, detail={
+            "code": "mfa_required", "message": str(exc)}) from exc
+    except mfa_service.MfaInvalid as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
     token = create_session(user["id"], get_settings(request).session_ttl_hours)
     _set_cookie(response, request, token)
     return {"user": public_user(user), "workspace_id": workspace_of(user)}
@@ -238,6 +263,13 @@ def reset_password(payload: ResetPasswordIn, request: Request, response: Respons
     )
     consume_password_reset_token(payload.token)
     delete_user_sessions(user["id"])
+    # Com MFA ativo, reset NÃO cria sessão (não fura o segundo fator).
+    from ..services import mfa as mfa_service
+    fresh = db.query_one("SELECT * FROM users WHERE id = ?", (user["id"],))
+    if mfa_service.login_requires_mfa(fresh):
+        return {"ok": True, "mfa_required": True,
+                "message": "Senha redefinida. Entre com e-mail, senha "
+                           "e o código MFA."}
     settings = get_settings(request)
     token = create_session(user["id"], settings.session_ttl_hours)
     _set_cookie(response, request, token)
