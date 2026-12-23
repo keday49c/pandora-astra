@@ -10,11 +10,13 @@ Desenho sem segredo na VM/repo:
   sobrescrevíveis por env). Checkout = link público pré-criado +
   client_reference_id=pandora_astra:{user_id}:{plan_id} + prefilled_email.
   Nenhuma chave Stripe precisa existir na VM para vender.
-- Mercado Pago: exige aplicação própria "Pandora Astra" no painel
-  Developers (ainda não criada — ver relatório da frente). Quando existir,
-  configurar PANDORA_MP_PLAN_<PLAN> (ids públicos dos planos de assinatura)
-  e, opcionalmente, MERCADOPAGO_ACCESS_TOKEN da aplicação própria em config
-  protegida da VM para confirmação por API. Nunca reutilizar chaves
+- Mercado Pago: aplicação própria "Pandora Astra" (ID público
+  7320665855057893) criada em 2026-12-23; 5 planos de assinatura BRL
+  ativos com IDs públicos no catálogo abaixo (sobrescrevíveis por
+  PANDORA_MP_PLAN_<PLAN>). Checkout = init_point público do plano, SEM
+  token na VM: o Access Token fica no cofre da Muse (conector
+  custom.mercadopago-pandora-astra) e a confirmação de assinatura é por
+  reconciliação API externa a cada 15 min. Nunca reutilizar chaves
   Gaia/Shezeni.
 - Webhook é DICA, nunca marca pago sozinho: o evento é registrado de forma
   idempotente e o entitlement (plano + cotas) só muda após confirmação por
@@ -55,6 +57,7 @@ PLAN_CATALOG: dict[str, dict] = {
         "stripe_price_id": "price_1UpsOkQvWqPHe8qG4vDgFBMy",
         "stripe_payment_link_id": "plink_1UpsOmQvWqPHe8qGcbrJr1hw",
         "stripe_payment_link_url": "https://buy.stripe.com/bJeeVfgwSbuZcRRgXygnK1d",
+        "mercadopago_plan_id": "22accff9e91a46b29d2ddb645455594e",
     },
     "creator": {
         "name": "Pandora Astra Creator", "price_brl_cents": 4990,
@@ -63,6 +66,7 @@ PLAN_CATALOG: dict[str, dict] = {
         "stripe_price_id": "price_1UpsOqQvWqPHe8qGQfdfvQfI",
         "stripe_payment_link_id": "plink_1UpsOrQvWqPHe8qG1ZATxOQn",
         "stripe_payment_link_url": "https://buy.stripe.com/aFa28tdkGeHbeZZePqgnK1e",
+        "mercadopago_plan_id": "a1fe1190e87a46c4a2473ef910e01c53",
     },
     "pro": {
         "name": "Pandora Astra Pro", "price_brl_cents": 9990,
@@ -71,6 +75,7 @@ PLAN_CATALOG: dict[str, dict] = {
         "stripe_price_id": "price_1UpsOvQvWqPHe8qGEkP6DNV0",
         "stripe_payment_link_id": "plink_1UpsOwQvWqPHe8qG3SodsRJv",
         "stripe_payment_link_url": "https://buy.stripe.com/5kQ4gB5SefLfaJJ4aMgnK1f",
+        "mercadopago_plan_id": "cbe1e9d8d703468f9bc1400c864d7e38",
     },
     "ultra": {
         "name": "Pandora Astra Ultra", "price_brl_cents": 19990,
@@ -79,6 +84,7 @@ PLAN_CATALOG: dict[str, dict] = {
         "stripe_price_id": "price_1UpsP0QvWqPHe8qGSX3CcGuO",
         "stripe_payment_link_id": "plink_1UpsP1QvWqPHe8qG6uxXmwcO",
         "stripe_payment_link_url": "https://buy.stripe.com/4gMfZjbcycz3cRR9v6gnK1g",
+        "mercadopago_plan_id": "c67b7dbcec324f72a1170cbda73bc8f7",
     },
     "business": {
         "name": "Pandora Astra Business", "price_brl_cents": 49990,
@@ -87,6 +93,7 @@ PLAN_CATALOG: dict[str, dict] = {
         "stripe_price_id": "price_1UpsP5QvWqPHe8qGSgq3vTGe",
         "stripe_payment_link_id": "plink_1UpsP7QvWqPHe8qGU2tEG1S3",
         "stripe_payment_link_url": "https://buy.stripe.com/aFa9AVbcydD7aJJazagnK1h",
+        "mercadopago_plan_id": "db419220908d46a2806ee20ebb553665",
     },
 }
 PLAN_IDS = tuple(PLAN_CATALOG)
@@ -94,17 +101,33 @@ PLAN_IDS = tuple(PLAN_CATALOG)
 
 def plan_price_cents(plan_id: str) -> int | None:
     """Preço BRL em centavos (env sobrescreve o catálogo aprovado)."""
+    if plan_id == "free":
+        return 0
     raw = os.environ.get(f"PANDORA_PRICE_{plan_id.upper()}_BRL_CENTS", "").strip()
     if raw.isdigit() and int(raw) > 0:
         return int(raw)
+    try:
+        row = db.query_one("SELECT price_brl_cents FROM plans WHERE id=?", (plan_id,))
+        if row is not None and row["price_brl_cents"] is not None:
+            return int(row["price_brl_cents"])
+    except Exception:
+        pass
     plan = PLAN_CATALOG.get(plan_id)
     return plan["price_brl_cents"] if plan else None
 
 
 def plan_price_usd_cents(plan_id: str) -> int | None:
+    if plan_id == "free":
+        return 0
     raw = os.environ.get(f"PANDORA_PRICE_{plan_id.upper()}_USD_CENTS", "").strip()
     if raw.isdigit() and int(raw) > 0:
         return int(raw)
+    try:
+        row = db.query_one("SELECT price_usd_cents FROM plans WHERE id=?", (plan_id,))
+        if row is not None and row["price_usd_cents"] is not None:
+            return int(row["price_usd_cents"])
+    except Exception:
+        pass
     plan = PLAN_CATALOG.get(plan_id)
     return plan["price_usd_cents"] if plan else None
 
@@ -119,7 +142,11 @@ def stripe_link_url(plan_id: str) -> str | None:
 
 def mercadopago_plan_id(plan_id: str) -> str | None:
     """ID público do plano de assinatura MP (aplicação própria Pandora Astra)."""
-    return os.environ.get(f"PANDORA_MP_PLAN_{plan_id.upper()}", "").strip() or None
+    env = os.environ.get(f"PANDORA_MP_PLAN_{plan_id.upper()}", "").strip()
+    if env:
+        return env
+    plan = PLAN_CATALOG.get(plan_id)
+    return plan.get("mercadopago_plan_id") if plan else None
 
 
 def billing_status(settings: Settings) -> dict:
@@ -150,6 +177,19 @@ def plans_catalog(settings: Settings) -> list[dict]:
         for row in db.query_all("SELECT * FROM plans")
     }
     out = []
+    free_q = quotas.get("free", {})
+    out.append({
+        "id": "free", "name": "Pandora Astra Free",
+        "price_brl_cents": 0, "price_usd_cents": 0, "interval": "month",
+        "daily_ai_messages": free_q.get("daily_ai_messages", 5),
+        "max_projects": free_q.get("max_projects", 1),
+        "storage_bytes": free_q.get("storage_bytes", 20 * 1024 * 1024),
+        "providers": {
+            "stripe": {"currency": "USD", "available": False, "price_id": None},
+            "mercadopago": {"currency": "BRL", "available": False,
+                            "preapproval_plan_id": None},
+        },
+    })
     for plan_id in PLAN_IDS:
         spec = PLAN_CATALOG[plan_id]
         quota = quotas.get(plan_id, {})
@@ -484,7 +524,7 @@ def apply_confirmed_subscription(
     if status in ACTIVE_STATUSES:
         new_plan = plan_id
     elif status in ENDED_STATUSES:
-        new_plan = "starter"
+        new_plan = "free"
     if new_plan and user["plan_id"] != new_plan:
         db.execute(
             "UPDATE users SET plan_id = ? WHERE id = ?", (new_plan, user["id"])
@@ -609,6 +649,33 @@ async def confirm_mercadopago_event(settings: Settings, payload: dict) -> dict:
     topic = payload.get("type") or payload.get("topic") or ""
     if not data_id:
         return {"confirmed": False, "reason": "no_data_id"}
+    if "authorized_payment" in topic:
+        # data.id é o pagamento autorizado, não a assinatura: buscar o
+        # authorized_payment e só então a preapproval dele.
+        payment = await fetch_mercadopago_object(
+            settings, f"/authorized_payments/{data_id}"
+        )
+        if payment is None:
+            return {"confirmed": False, "reason": "api_unavailable"}
+        preapproval_id = str(payment.get("preapproval_id") or "")
+        if not preapproval_id:
+            return {"confirmed": False, "reason": "no_preapproval"}
+        obj = await fetch_mercadopago_object(
+            settings, f"/preapproval/{preapproval_id}"
+        )
+        if obj is None:
+            return {"confirmed": False, "reason": "api_unavailable"}
+        user_id, plan_id = parse_reference(obj.get("external_reference"))
+        status = obj.get("status", "")
+        if payment.get("status") in ("rejected", "cancelled", "refunded"):
+            status = payment["status"]
+        result = apply_confirmed_subscription(
+            provider="mercadopago", external_id=preapproval_id,
+            plan_id=plan_id or "", status=status, user_id=user_id,
+            email=obj.get("payer_email"),
+            current_period_end=obj.get("next_payment_date"),
+        )
+        return {"confirmed": True, **result}
     if "preapproval" in topic or "subscription" in topic:
         obj = await fetch_mercadopago_object(settings, f"/preapproval/{data_id}")
         if obj is None:
