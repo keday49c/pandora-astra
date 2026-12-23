@@ -87,3 +87,43 @@ Atualizado em 2026-12-23. **No ar em https://astra.lamayoai.com** (HTTPS válido
   Configurações, endpoint `/api/v1/admin/resources`. Baseline medido na VM:
   18 lógicos/10 núcleos, RAM 879,9 GB (845 livres), GPU A10-24Q 24.512 MiB
   (1.979 usados, 2%), F: 1.974 GB livres, app ~52 MB RAM. Suíte v0.3: 40/40.
+
+## Atualização 2026-12-23 ~14:00 -03 — v0.4.0 NO AR
+
+- Deploy v0.4 concluído: health interno e externo `0.4.0`, `/`, `/entrar`,
+  `/cadastro` 200 de fora; `/planos` responde 404 (não é rota da SPA — planos
+  ficam na UI e em `/api/v1/billing/plans`, 200, preços aprovados pelo David
+  em 2026-12-23 13:27 -03, `prices_active: true`). Commit `fb256dc` na
+  `main` do repo privado (SHA idêntico local/remoto, fast-forward, 52
+  arquivos, scan de segredos limpo; pytest local 64/64, `node --check` OK).
+  Requirements inalterado — nenhuma dependência instalada na VM.
+- Backup pré-deploy em `F:\PandoraAstra\backups\pre-v040-20261223-135551`
+  (repo v0.2.2 sem `.venv`, data/banco+storage, `.env`, `run-pandora.ps1` e
+  cópia consistente do banco via sqlite3 backup; 45 arquivos, 969.264 bytes
+  antes do swap). Banco/sessões preservados: 4 usuários e 3 sessões antes e
+  depois (David seguiu logado, usando durante o deploy).
+- `PANDORA_BILLING_RECONCILE_TOKEN` gerado na própria VM e gravado só no
+  `F:\PandoraAstra\.env` (fora do repo; valor nunca reportado). Cron de
+  reconciliação NÃO criado nesta etapa — decisão do pai. Webhook Stripe segue
+  bloqueado pelo limite de 16 endpoints da conta e Mercado Pago aguarda
+  aplicação própria do David; nada de outros projetos foi apagado/criado.
+- Prova ponta a ponta pós-deploy com usuário temporário (removido ao final;
+  conta do David intacta): capabilities 200 (IA configurada, deployment
+  `gpt-6.3-astra`; chat/programming/site/game/document/automation
+  available, image/executable/video coming_soon), Builder `kind=code` 201
+  via IA real em 76,8s (4 arquivos, 22.514 bytes, usage 399/7.462 tokens),
+  preview 200, ZIP 200 íntegro (7.960 bytes, 4 arquivos), chat de identidade
+  respondeu "Sou a Pandora Astra, a plataforma do David, e rodo no modelo
+  GPT-6.3 Astra via Microsoft Azure.", checkout Stripe starter 200 com URL
+  `buy.stripe.com` (não aberta/paga). Usuários/projetos de teste limpos
+  (voltou a 4 usuários/3 sessões).
+- Ressalvas: (1) a geração do Builder leva ~77s e a chamada externa via
+  proxy caiu por timeout embora o servidor tenha concluído com 201 — a prova
+  completa foi feita via localhost na VM; avaliar job assíncrono/streaming
+  de progresso. (2) Durante o restart, o kill por padrão `uvicorn app.main`
+  atingiu também o uvicorn da Shezeni (porta 8790); Shezeni ficou 502 por
+  poucos minutos e foi restaurada pela tarefa `Operacao24x7David` (200
+  confirmado). Gaia não foi tocada (200). Próximos deploys devem matar só o
+  processo da porta 8810.
+- Pendente: homologação visual do David da v0.4; cron de reconciliação;
+  webhook Stripe (limite de endpoints) e aplicação MP própria.

@@ -48,3 +48,24 @@
 - Não tocar em outros registros DNS da zona nem nos blocos existentes do
   Caddy (shezeni.com/Gaia intactos).
 - Migração futura SQLite → PostgreSQL (ver DECISIONS.md).
+
+## Atualização 2026-12-23 ~14:00 -03 — v0.4.0 NO AR
+
+- v0.4.0 em produção (health interno/externo 0.4.0; `/`, `/entrar`,
+  `/cadastro` 200; `/planos` 404 — planos na UI e em
+  `/api/v1/billing/plans`). Interface hi-tech, seção Programação, Builder/
+  automações/capacidades, identidade GPT-6.3 Astra e planos com preços
+  aprovados pelo David (13:27 -03) + checkout Stripe por Payment Links
+  próprios. Commit `fb256dc` na `main` (idêntico local/remoto), 64/64
+  testes locais. Backup `F:\PandoraAstra\backups\pre-v040-20261223-135551`;
+  banco/sessões preservados (4 usuários/3 sessões antes e depois).
+- Token de reconciliação gerado na VM, só no `.env` dela; cron NÃO criado
+  (pai decide). Webhook Stripe bloqueado (limite 16 endpoints), MP aguarda
+  aplicação própria do David.
+- Prova E2E com usuário temporário removido ao final: capabilities 200,
+  Builder code 201 via IA real (76,8s, 4 arquivos), preview/ZIP 200,
+  identidade correta no chat, checkout starter → `buy.stripe.com` (sem
+  abrir/pagar). Geração longa (~77s) estoura timeout de proxy externo —
+  avaliar job assíncrono. Incidente: kill genérico derrubou a Shezeni por
+  poucos minutos; restaurada (200), Gaia intacta. Matar só a porta 8810
+  nos próximos deploys. Homologação visual do David pendente.
