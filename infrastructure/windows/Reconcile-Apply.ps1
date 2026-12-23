@@ -9,6 +9,7 @@
 param(
   [string]$PayloadFile = "",
   [switch]$CheckOnly,
+  [switch]$State,
   [string]$EnvFile = "F:\PandoraAstra\.env",
   [string]$BaseUrl = "http://127.0.0.1:8810"
 )
@@ -21,12 +22,18 @@ foreach ($line in Get-Content $EnvFile) {
 }
 if (-not $token) { throw "PANDORA_BILLING_RECONCILE_TOKEN ausente no .env" }
 $headers = @{ "x-billing-token" = $token }
+if ($State) {
+  $resp = Invoke-RestMethod -Method Get -Headers $headers `
+    -Uri "$BaseUrl/api/v1/billing/reconcile/state" -TimeoutSec 30
+  $resp | ConvertTo-Json -Depth 6 -Compress
+  exit 0
+}
 if ($CheckOnly) {
-  $state = Invoke-RestMethod -Method Get -Headers $headers `
+  $resp = Invoke-RestMethod -Method Get -Headers $headers `
     -Uri "$BaseUrl/api/v1/billing/reconcile/state" -TimeoutSec 30
   Write-Output ("OK token aceito; assinaturas conhecidas=" +
-    @($state.subscriptions).Count + " eventos pendentes=" +
-    @($state.pending_events).Count)
+    @($resp.subscriptions).Count + " eventos pendentes=" +
+    @($resp.pending_events).Count)
   exit 0
 }
 if (-not $PayloadFile) { throw "Informe -PayloadFile ou -CheckOnly" }
