@@ -114,3 +114,26 @@ def test_resume_orfao_running_reembolsa_e_queued_retoma(tmp_path):
         assert done["status"] == "completed"
         # 2 reservas - 1 reembolso = 1 geração contada.
         assert used_today_kind(user["id"], "builder_generation") == 1
+
+
+def test_builder_ia_truncada_retenta_enxuto(tmp_path, monkeypatch):
+    import json as _json
+    from tests.test_builder import _ai_client
+    calls = {"n": 0}
+
+    async def fake_complete(settings, history, *, mode="balanced"):
+        calls["n"] += 1
+        assert mode == "ultra"
+        if calls["n"] == 1:
+            return '{"name": "X", "files": [{"path": "index.html", "content": "<h1>sem fechar', None
+        assert "cortada" in history[1]["content"]
+        return _json.dumps({"name": "Loja Enxuta", "files": [
+            {"path": "index.html", "content": "<h1>Loja Enxuta</h1>"},
+            {"path": "README.md", "content": "# Loja"}]}), {
+            "input_tokens": 5, "output_tokens": 9, "total_tokens": 14}
+
+    client = _ai_client(tmp_path, monkeypatch, fake_complete)
+    data = wait_job(client, client.post("/api/v1/builder/generate", json={
+        "kind": "site", "prompt": "loja enxuta de teste"}))
+    assert calls["n"] == 2
+    assert data["generation"]["source"] == "ai"

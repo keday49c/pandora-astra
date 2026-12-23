@@ -134,13 +134,29 @@ async def _generate_with_ai(settings: Settings, kind: str, prompt: str,
             "devolva TODOS os arquivos atualizados (não só os alterados). "
             f"Arquivos atuais:\n{listing}"
         )
-    text, usage = await ai_service.complete_chat(
-        settings,
-        [{"role": "system", "content": system},
-         {"role": "user", "content": user_content}],
-        mode="pro",
-    )
-    data = _parse_ai_json(text)
+    # Ultra (16k tokens de saída): "pro" (8k) truncava o JSON de apps
+    # maiores e caía no template. Se ainda truncar, uma segunda tentativa
+    # pedindo arquivos mais enxutos antes de desistir para o fallback.
+    last_exc: Exception | None = None
+    for attempt in range(2):
+        extra = ""
+        if attempt:
+            extra = ("\n\nATENÇÃO: a resposta anterior foi cortada. Gere "
+                     "arquivos mais enxutos e diretos, mantendo tudo "
+                     "funcional, para o JSON caber inteiro.")
+        text, usage = await ai_service.complete_chat(
+            settings,
+            [{"role": "system", "content": system},
+             {"role": "user", "content": user_content + extra}],
+            mode="ultra",
+        )
+        try:
+            data = _parse_ai_json(text)
+            break
+        except Exception as exc:
+            last_exc = exc
+    else:
+        raise last_exc  # type: ignore[misc]
     files = validate_generated_files(data.get("files"))
     if kind in ("site", "code", "game") and not any(
             f["path"] == "index.html" for f in files):
