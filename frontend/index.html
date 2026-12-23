@@ -7,6 +7,7 @@
 <meta name="description" content="Pandora Astra — crie projetos, documentos, sites, jogos e automações com IA.">
 <title>Pandora Astra</title>
 <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<link rel="manifest" href="/manifest.webmanifest">
 <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
@@ -134,6 +135,8 @@
         <button id="nav-game3d" class="nav-item nav-item-game3d" type="button" title="Criar um jogo 3D jogável no navegador"><span class="nav-icon nav-icon-3d" aria-hidden="true">3D</span><span class="nav-label">Criar jogo 3D</span></button>
         <button class="nav-item" data-view="projects" type="button"><span class="nav-icon">▦</span><span class="nav-label">Projetos</span></button>
         <button class="nav-item" data-view="artifacts" type="button"><span class="nav-icon">✦</span><span class="nav-label">Artefatos</span></button>
+        <button class="nav-item" data-view="studios" type="button"><span class="nav-icon">✧</span><span class="nav-label">Estúdios</span></button>
+        <button class="nav-item" data-view="notifications" type="button"><span class="nav-icon">🔔</span><span class="nav-label">Notificações</span><span class="notif-badge" hidden>0</span></button>
         <button class="nav-item" data-view="tasks" type="button"><span class="nav-icon">☰</span><span class="nav-label">Tarefas</span></button>
         <button class="nav-item" data-view="usage" type="button"><span class="nav-icon">◔</span><span class="nav-label">Consumo</span></button>
         <button class="nav-item" data-view="plans" type="button"><span class="nav-icon">◆</span><span class="nav-label">Planos</span></button>
@@ -162,6 +165,7 @@
         </div>
         <div class="topbar-actions">
           <span id="workspace-name" class="muted small hide-mobile"></span>
+          <button id="btn-notifications" class="icon-btn notif-btn" type="button" aria-label="Notificações">🔔<span class="notif-badge" hidden>0</span></button>
           <button id="theme-toggle" class="icon-btn" type="button" aria-label="Alternar tema claro/escuro">◑</button>
           <button id="btn-logout" class="btn btn-ghost" type="button">Sair</button>
         </div>

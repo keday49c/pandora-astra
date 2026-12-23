@@ -127,6 +127,8 @@ async def upload_avatar(request: Request, file: UploadFile = File(...)):
         detected = ("webp", "image/webp")
     if not detected:
         raise HTTPException(422, "Envie uma imagem PNG, JPG, GIF ou WebP válida.")
+    if b"<script" in content.lower() or b"<?php" in content.lower():
+        raise HTTPException(422, "Arquivo de imagem inválido.")
     ext, _ = detected
     relative = Path("avatars") / f"user-{user['id']}.{ext}"
     target = settings.storage_dir / relative
@@ -164,7 +166,9 @@ def get_avatar(user_id: int, request: Request):
     media = {"png": "image/png", "jpg": "image/jpeg", "gif": "image/gif",
              "webp": "image/webp"}.get(path.suffix.lstrip("."), "application/octet-stream")
     return FileResponse(path, media_type=media,
-                        headers={"Cache-Control": "private, max-age=300"})
+                        headers={"Cache-Control": "private, max-age=300",
+                                 "X-Content-Type-Options": "nosniff",
+                                 "Content-Security-Policy": "sandbox"})
 
 
 class EmailChangeIn(BaseModel):

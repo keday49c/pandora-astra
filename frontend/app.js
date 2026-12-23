@@ -194,7 +194,7 @@ async function api(path, options = {}) {
   const resp = await fetch(path, {
     signal: options.signal || AbortSignal.timeout(20000),
     credentials: "same-origin",
-    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+    headers: { "Content-Type": "application/json", "X-Requested-With": "PandoraAstra", ...(options.headers || {}) },
     ...options,
   });
   let data = null;
@@ -211,7 +211,7 @@ async function api(path, options = {}) {
 
 /* Upload multipart (sem Content-Type manual: o navegador define o boundary). */
 async function apiForm(path, formData) {
-  const resp = await fetch(path, { method: "POST", credentials: "same-origin", body: formData });
+  const resp = await fetch(path, { method: "POST", credentials: "same-origin", headers: { "X-Requested-With": "PandoraAstra" }, body: formData });
   let data = null;
   try { data = await resp.json(); } catch { /* sem corpo JSON */ }
   if (!resp.ok) {
@@ -229,8 +229,12 @@ function applyTheme(theme) {
   localStorage.setItem("pandora-theme", theme);
 }
 applyTheme(localStorage.getItem("pandora-theme") || "dark");
-$("#theme-toggle").addEventListener("click", () => {
-  applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+$("#theme-toggle").addEventListener("click", async () => {
+  const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  applyTheme(next);
+  if (state.user) {
+    try { await api("/api/v1/profile", { method: "PATCH", body: JSON.stringify({ theme: next }) }); } catch {}
+  }
 });
 
 /* ---------- Autenticação: login, cadastro e recuperação são telas separadas ---------- */
@@ -330,7 +334,7 @@ function navigate(view, params = {}) {
   Object.assign(state, params);
   $("#content").classList.toggle("content-chat", view === "chat");
   if (["home", "code", "conversations", "projects", "artifacts",
-    "tasks", "usage", "plans"].includes(view)) showSkeleton();
+    "tasks", "usage", "plans", "studios", "notifications"].includes(view)) showSkeleton();
   document.querySelectorAll(".nav-item").forEach((b) =>
     b.classList.toggle("active", b.dataset.view === view));
   document.querySelectorAll(".bottom-nav button[data-view]").forEach((b) =>
@@ -341,6 +345,7 @@ function navigate(view, params = {}) {
     projects: renderProjects, project: renderProject, tasks: renderTasks,
     artifacts: renderArtifacts, artifact: renderArtifact,
     usage: renderUsage, plans: renderPlans, settings: renderSettings, admin: renderAdmin, profile: renderProfile,
+    studios: renderStudios, notifications: renderNotifications,
   };
   (renderers[view] || renderHome)().catch((err) => {
     toast(err.message);
@@ -696,6 +701,56 @@ async function renderHome() {
             <span class="service-text"><strong>Automação</strong>
             <span>Automatize tarefas repetitivas do dia a dia.</span></span>
           </button>
+          <button class="service-card" type="button" data-studio="studio-image">
+            <span class="service-icon" aria-hidden="true">▣</span>
+            <span class="service-text"><strong>Gerar imagem</strong>
+            <span>Imagem PNG real (SDXL local), com fila e download.</span></span>
+          </button>
+          <button class="service-card" type="button" data-studio="studio-video">
+            <span class="service-icon" aria-hidden="true">▶</span>
+            <span class="service-text"><strong>Criar vídeo</strong>
+            <span>Vídeo MP4 com slides, legendas e narração.</span></span>
+          </button>
+          <button class="service-card" type="button" data-studio="studio-voice">
+            <span class="service-icon" aria-hidden="true">♪</span>
+            <span class="service-text"><strong>Voz</strong>
+            <span>Texto vira áudio WAV para baixar.</span></span>
+          </button>
+          <button class="service-card" type="button" data-studio="studio-design">
+            <span class="service-icon" aria-hidden="true">✎</span>
+            <span class="service-text"><strong>Canvas / Design</strong>
+            <span>Editor visual, cartaz e exportação PNG.</span></span>
+          </button>
+          <button class="service-card" type="button" data-studio="studio-music">
+            <span class="service-icon" aria-hidden="true">♫</span>
+            <span class="service-text"><strong>Música</strong>
+            <span>Faixa procedural em WAV, pronta para baixar.</span></span>
+          </button>
+          <button class="service-card" type="button" data-studio="studio-3d">
+            <span class="service-icon" aria-hidden="true">⬡</span>
+            <span class="service-text"><strong>Estúdio 3D</strong>
+            <span>Cenas 3D editáveis, exportação GLTF/OBJ.</span></span>
+          </button>
+          <button class="service-card" type="button" data-studio="studio-research">
+            <span class="service-icon" aria-hidden="true">⌕</span>
+            <span class="service-text"><strong>Pesquisa</strong>
+            <span>Relatório com fontes dos seus documentos.</span></span>
+          </button>
+          <button class="service-card" type="button" data-studio="studio-flow">
+            <span class="service-icon" aria-hidden="true">⇶</span>
+            <span class="service-text"><strong>Flow / Agentes</strong>
+            <span>Fluxos multi-etapa executados pela Pandora.</span></span>
+          </button>
+          <button class="service-card" type="button" data-studio="studio-prompts">
+            <span class="service-icon" aria-hidden="true">❝</span>
+            <span class="service-text"><strong>Biblioteca de prompts</strong>
+            <span>Prompts salvos para reusar no chat.</span></span>
+          </button>
+          <button class="service-card" type="button" data-studio="studio-office">
+            <span class="service-icon" aria-hidden="true">▤</span>
+            <span class="service-text"><strong>Exportar Office</strong>
+            <span>DOCX, XLSX, PPTX, PDF e CSV.</span></span>
+          </button>
         </div>
         <a class="btn btn-primary game3d-example-link" href="/assets/exemplo-jogo-3d/index.html"
            target="_blank" rel="noopener">▶ Jogar o exemplo 3D</a>
@@ -740,6 +795,9 @@ async function renderHome() {
       if (id === "code") { navigate("code"); return; }
       startService(id).catch((e) => toast(e.message));
     }));
+  document.querySelectorAll("[data-studio]").forEach((b) =>
+    b.addEventListener("click", () =>
+      navigate("studios", { studioSection: b.dataset.studio })));
   document.querySelectorAll("[data-project]").forEach((b) =>
     b.addEventListener("click", () => navigate("project", { projectId: +b.dataset.project })));
   document.querySelectorAll("[data-conv]").forEach((b) =>
@@ -1191,9 +1249,9 @@ async function sendChatMessage(text) {
     // Rota real existente de envio (streaming SSE); o modo vai no corpo.
     // Os anexos já estão ligados à conversa pelo POST de anexos.
     const resp = await fetch(`${API}/chat/conversations/${state.conversationId}/stream`, {
+      headers: { "Content-Type": "application/json", "X-Requested-With": "PandoraAstra" },
       method: "POST",
       credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ content: text, mode: state.chatMode }),
     });
     if (!resp.ok) {
@@ -1392,6 +1450,7 @@ async function renderArtifacts() {
       <span class="row-actions">
         <button class="btn btn-sm" data-dup-artifact="${a.id}" type="button">Duplicar</button>
         <button class="btn btn-sm" data-download-artifact="${a.id}" type="button">Baixar</button>
+        <a class="btn btn-sm" href="${API}/office/artifacts/${a.id}/export?format=docx" title="Exportar para Word">DOCX</a>
         <button class="btn btn-danger btn-sm" data-del-artifact="${a.id}" type="button">Excluir</button>
       </span>
     </div>`).join("")}</div>`;
@@ -1429,6 +1488,12 @@ async function renderArtifact() {
       <span class="row-actions">
         <button class="btn btn-sm" id="dup-artifact" type="button">Duplicar</button>
         <button class="btn btn-sm" id="download-artifact" type="button">Baixar</button>
+        <select id="office-format" aria-label="Formato Office">
+          <option value="docx">DOCX</option><option value="xlsx">XLSX</option>
+          <option value="pptx">PPTX</option><option value="pdf">PDF</option>
+          <option value="csv">CSV</option></select>
+        <a class="btn btn-sm" id="office-export-link"
+           href="${API}/office/artifacts/${artifact.id}/export?format=docx">Exportar Office</a>
         <button class="btn btn-danger btn-sm" id="del-artifact" type="button">Excluir</button>
       </span>
     </div>
@@ -1457,6 +1522,10 @@ async function renderArtifact() {
   $("#dup-artifact").addEventListener("click", () =>
     duplicateArtifact(artifact, () => navigate("artifacts")));
   $("#download-artifact").addEventListener("click", () => downloadArtifact(artifact));
+  $("#office-format")?.addEventListener("change", (e) => {
+    $("#office-export-link").href =
+      `${API}/office/artifacts/${artifact.id}/export?format=${e.target.value}`;
+  });
   $("#del-artifact").addEventListener("click", () =>
     deleteArtifact(artifact, () => navigate("artifacts")));
   const markDirty = () => { $("#artifact-status").textContent = "Alterações não salvas"; };
@@ -1527,11 +1596,15 @@ async function renderProject() {
       <div class="file-list">
         <strong style="padding:4px 10px">Arquivos</strong>
         ${files.length ? files.map((f) => `
-          <button class="file-item ${f.id === state.fileId ? "active" : ""}"
-            data-file="${f.id}" type="button">
-            <span class="grow" style="flex:1;overflow:hidden;text-overflow:ellipsis">${esc(f.path)}</span>
-            <span class="muted small">${fmtBytes(f.size_bytes)}</span>
-          </button>`).join("")
+          <div class="file-row">
+            <button class="file-item ${f.id === state.fileId ? "active" : ""}"
+              data-file="${f.id}" type="button">
+              <span class="grow" style="flex:1;overflow:hidden;text-overflow:ellipsis">${esc(f.path)}</span>
+              <span class="muted small">${fmtBytes(f.size_bytes)}</span>
+            </button>
+            <a class="btn btn-sm" title="Baixar ${esc(f.path)}"
+               href="${API}/projects/${project.id}/files/${f.id}/download">⬇</a>
+          </div>`).join("")
           : `<div class="muted small" style="padding:8px 10px">Nenhum arquivo ainda.</div>`}
         <button class="btn" id="new-file" type="button" style="margin-top:8px">+ Novo arquivo</button>
         <label class="btn" style="text-align:center;cursor:pointer">Enviar arquivo
@@ -1542,6 +1615,11 @@ async function renderProject() {
         <div class="empty" style="border:none">Selecione ou crie um arquivo para editar.</div>
       </div>
     </div>
+    <section class="panel-box" id="executable-panel"
+             aria-label="Gerar executável do projeto">
+      <h3>Gerar executável</h3>
+      ${stateBoxHtml("loading", "Consultando plataformas…")}
+    </section>
     <section class="panel-box" aria-label="Checkpoints do projeto">
       <h3>Checkpoints</h3>
       <p class="muted small">Pontos de restauração do projeto inteiro.
@@ -1567,6 +1645,7 @@ async function renderProject() {
       });
       toast("Checkpoint criado.");
       loadCheckpoints(project.id);
+  loadExecutablePanel(project.id);
     }, "Criar checkpoint");
   });
   loadCheckpoints(project.id);
@@ -1596,6 +1675,7 @@ async function renderProject() {
     form.append("file", file);
     try {
       const resp = await fetch(`/api/v1/projects/${project.id}/upload`, {
+      headers: { "X-Requested-With": "PandoraAstra" },
         method: "POST", credentials: "same-origin", body: form,
       });
       if (!resp.ok) throw new Error((await resp.json())?.error?.message || "Falha no upload");
@@ -2317,7 +2397,7 @@ function legalHtml(kind) {
     <h1>Termos de Uso</h1>
     <p class="muted">Pandora Astra · Vigência: 23 de dezembro de 2026 · Suporte: ${support}</p>
     <h2>1. O que é o Pandora Astra</h2>
-    <p>O Pandora Astra é uma plataforma de inteligência artificial para conversar, programar, criar sites, projetos, documentos, jogos 2D e 3D, artefatos e automações, conforme os recursos efetivamente disponíveis e as cotas do seu plano. Recursos marcados como “em breve” ainda não fazem parte da oferta.</p>
+    <p>O Pandora Astra é uma plataforma de inteligência artificial para conversar, programar, criar sites, projetos, documentos, jogos 2D e 3D, artefatos e automações, conforme os recursos efetivamente disponíveis e as cotas do seu plano. Recursos indisponíveis no servidor são marcados como indisponíveis, com o motivo, e não fazem parte da oferta enquanto não estiverem ativos.</p>
     <h2>2. Cadastro e conta</h2>
     <p>Você deve fornecer dados verdadeiros, manter sua senha em sigilo e responder pelas atividades da sua conta. Avise imediatamente o suporte se suspeitar de acesso não autorizado. Contas podem ser bloqueadas em caso de fraude, abuso, risco de segurança ou descumprimento destes termos, com registro administrativo.</p>
     <h2>3. Plano Free de teste</h2>
@@ -2986,6 +3066,585 @@ async function renderProfile() {
 }
 
 /* ---------- Boot ---------- */
+
+/* ---------- Estúdios (imagem/vídeo/voz/design/música/3D/pesquisa/flow) ---------- */
+async function pollJob(pollUrl, onUpdate, timeoutMs = 15 * 60 * 1000) {
+  const started = Date.now();
+  for (;;) {
+    const data = await api(pollUrl);
+    if (onUpdate) onUpdate(data);
+    if (data.status === "completed") return data;
+    if (data.status === "failed") {
+      throw new Error(data.error || data.stage ||
+        "A tarefa falhou. Sua cota foi reembolsada; tente de novo.");
+    }
+    if (Date.now() - started > timeoutMs) {
+      throw new Error("Está demorando mais que o esperado; a tarefa " +
+        "continua em segundo plano e o resultado aparece aqui depois.");
+    }
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+}
+function jobProgressHtml(id) {
+  return `<div id="${id}" hidden>
+    <p class="muted small" data-stage></p>
+    <div class="job-progress" role="progressbar" aria-valuemin="0"
+         aria-valuemax="100" aria-valuenow="0">
+      <div class="job-progress-bar" style="width:0%"></div></div></div>`;
+}
+function showJobProgress(id, job) {
+  const box = $("#" + id);
+  if (!box) return;
+  box.hidden = false;
+  box.querySelector("[data-stage]").textContent =
+    (job.stage || job.status) +
+    (job.queue_position ? ` · posição na fila: ${job.queue_position}` : "") +
+    ` · ${job.progress || 0}%`;
+  box.querySelector(".job-progress-bar").style.width = (job.progress || 0) + "%";
+  box.querySelector(".job-progress").setAttribute("aria-valuenow", job.progress || 0);
+}
+function capBadge(cap) {
+  if (!cap) return "";
+  return cap.status === "available"
+    ? `<span class="badge completed">disponível</span>`
+    : `<span class="badge failed">indisponível</span>`;
+}
+function capReason(cap) {
+  return cap && cap.status !== "available" && cap.reason
+    ? `<p class="muted small">${esc(cap.reason)}${cap.stage ? " Etapa: " + esc(cap.stage) : ""}</p>` : "";
+}
+
+async function renderStudios() {
+  $("#content").innerHTML = stateBoxHtml("loading", "Carregando estúdios…");
+  let caps = {};
+  try {
+    const data = await api(`${API}/capabilities`);
+    caps = Object.fromEntries((data.capabilities || []).map((c) => [c.id, c]));
+  } catch (err) { toast(err.message); }
+  const dis = (id) => caps[id] && caps[id].status !== "available" ? "disabled" : "";
+  $("#content").innerHTML = `
+    <div class="page-head"><h2>Estúdios</h2></div>
+    <p class="muted">Ferramentas de criação da Pandora Astra, ligadas às
+      APIs reais. O que estiver indisponível mostra o motivo e a etapa.</p>
+    <div class="studios-grid">
+      <section class="panel-box" id="studio-image">
+        <h3>Gerar imagem ${capBadge(caps.image)}</h3>
+        <p class="muted small">PNG real gerado localmente (SDXL), com fila.</p>
+        ${capReason(caps.image)}
+        <label class="field">Descrição da imagem
+          <textarea id="img-prompt" rows="2" maxlength="2000"
+            placeholder="Ex.: um farol roxo sobre o mar ao pôr do sol"></textarea></label>
+        <label class="field">Tamanho
+          <select id="img-size">
+            <option value="1024x1024">Quadrada 1024×1024</option>
+            <option value="768x1024">Retrato 768×1024</option>
+            <option value="1024x768">Paisagem 1024×768</option>
+          </select></label>
+        <button class="btn btn-primary" id="img-generate" type="button" ${dis("image")}>Gerar imagem</button>
+        ${jobProgressHtml("img-progress")}
+        <div id="img-result" class="studio-result"></div>
+      </section>
+
+      <section class="panel-box" id="studio-video">
+        <h3>Criar vídeo ${capBadge(caps.video)}</h3>
+        <p class="muted small">MP4 real (ffmpeg): um slide por linha.</p>
+        ${capReason(caps.video)}
+        <label class="field">Título
+          <input id="vid-title" maxlength="120" value="Meu vídeo"></label>
+        <label class="field">Slides (uma legenda por linha)
+          <textarea id="vid-slides" rows="4" maxlength="4000"
+            placeholder="Abertura&#10;O problema&#10;A solução"></textarea></label>
+        <label class="field">Formato
+          <select id="vid-format">
+            <option value="16:9">16:9 (horizontal)</option>
+            <option value="9:16">9:16 (vertical)</option>
+            <option value="1:1">1:1 (quadrado)</option>
+          </select></label>
+        <label class="field">Narração (opcional, vira voz no vídeo)
+          <textarea id="vid-narration" rows="2" maxlength="2000"></textarea></label>
+        <button class="btn btn-primary" id="vid-generate" type="button" ${dis("video")}>Criar vídeo</button>
+        ${jobProgressHtml("vid-progress")}
+        <div id="vid-result" class="studio-result"></div>
+      </section>
+
+      <section class="panel-box" id="studio-voice">
+        <h3>Voz ${capBadge(caps.voice)}</h3>
+        <p class="muted small">Texto vira áudio WAV real para baixar.</p>
+        ${capReason(caps.voice)}
+        <label class="field">Texto
+          <textarea id="tts-text" rows="3" maxlength="2000"
+            placeholder="Escreva o que a voz deve falar…"></textarea></label>
+        <button class="btn btn-primary" id="tts-generate" type="button" ${dis("voice")}>Gerar voz</button>
+        <div id="tts-result" class="studio-result"></div>
+        <h4>Transcrever áudio ${capBadge(caps.transcribe)}</h4>
+        ${capReason(caps.transcribe)}
+        <label class="field">Arquivo de áudio
+          <input id="stt-file" type="file" accept="audio/*"></label>
+        <button class="btn" id="stt-send" type="button" ${dis("transcribe")}>Transcrever</button>
+        <div id="stt-result" class="studio-result"></div>
+      </section>
+
+      <section class="panel-box" id="studio-design">
+        <h3>Canvas / Design ${capBadge(caps.design)}</h3>
+        <p class="muted small">Editor visual, cartaz por descrição e
+          exportação PNG/SVG/PDF.</p>
+        ${capReason(caps.design)}
+        <a class="btn btn-primary" href="/assets/canvas-editor.html"
+           target="_blank" rel="noopener">Abrir editor Canvas</a>
+        <label class="field">Cartaz por descrição (IA)
+          <textarea id="poster-prompt" rows="2" maxlength="2000"
+            placeholder="Ex.: cartaz de pizzaria com fundo escuro e letras douradas"></textarea></label>
+        <button class="btn" id="poster-generate" type="button">Gerar cartaz</button>
+        <div id="design-result" class="studio-result"></div>
+      </section>
+
+      <section class="panel-box" id="studio-music">
+        <h3>Música ${capBadge(caps.music)}</h3>
+        <p class="muted small">Composição procedural gerada por código em
+          WAV — não é IA generativa.</p>
+        <label class="field">Estilo
+          <select id="music-style">
+            <option value="pop">Pop</option><option value="lofi">Lo-fi</option>
+            <option value="ambiente">Ambiente</option><option value="jazz">Jazz</option>
+            <option value="classica">Clássica</option>
+            <option value="eletronica">Eletrônica</option>
+          </select></label>
+        <button class="btn btn-primary" id="music-generate" type="button">Gerar música</button>
+        <div id="music-result" class="studio-result"></div>
+      </section>
+
+      <section class="panel-box" id="studio-3d">
+        <h3>Estúdio 3D ${capBadge(caps.studio3d)}</h3>
+        <p class="muted small">Cenas 3D editáveis, exportação GLTF/OBJ.</p>
+        <a class="btn btn-primary" href="/assets/estudio-3d.html"
+           target="_blank" rel="noopener">Abrir Estúdio 3D</a>
+        <button class="btn" id="scene-default" type="button">Baixar cena de exemplo (GLTF)</button>
+        <div id="scene-result" class="studio-result"></div>
+      </section>
+
+      <section class="panel-box" id="studio-research">
+        <h3>Pesquisa ${capBadge(caps.research)}</h3>
+        <p class="muted small">Busca nos seus projetos, artefatos e
+          memórias e monta um relatório com fontes.</p>
+        ${caps.research?.web && !caps.research.web.configured
+          ? `<p class="muted small">${esc(caps.research.web.message)}</p>` : ""}
+        <label class="field">O que pesquisar
+          <input id="research-query" maxlength="300"
+            placeholder="Ex.: contrato, orçamento, jogo 3D…"></label>
+        <button class="btn btn-primary" id="research-run" type="button">Pesquisar e gerar relatório</button>
+        <div id="research-result" class="studio-result"></div>
+      </section>
+
+      <section class="panel-box" id="studio-flow">
+        <h3>Flow / Agentes ${capBadge(caps.flow)}</h3>
+        <p class="muted small">Fluxo multi-etapa: descreva a tarefa e a
+          Pandora executa as etapas (IA → documento).</p>
+        ${capReason(caps.flow)}
+        <label class="field">Nome do fluxo
+          <input id="flow-name" maxlength="160" value="Meu fluxo"></label>
+        <label class="field">Tarefa para a IA
+          <textarea id="flow-prompt" rows="2" maxlength="2000"
+            placeholder="Ex.: resuma as ideias de marketing em tópicos"></textarea></label>
+        <button class="btn btn-primary" id="flow-run" type="button">Criar e executar fluxo</button>
+        ${jobProgressHtml("flow-progress")}
+        <div id="flow-result" class="studio-result"></div>
+      </section>
+
+      <section class="panel-box" id="studio-prompts">
+        <h3>Biblioteca de prompts ${capBadge(caps.prompt_library)}</h3>
+        <label class="field">Título
+          <input id="prompt-title" maxlength="160"></label>
+        <label class="field">Prompt
+          <textarea id="prompt-content" rows="2" maxlength="8000"></textarea></label>
+        <button class="btn btn-primary" id="prompt-save" type="button">Salvar prompt</button>
+        <div id="prompt-list" class="studio-result"></div>
+      </section>
+
+      <section class="panel-box" id="studio-office">
+        <h3>Exportar Office ${capBadge(caps.office)}</h3>
+        <p class="muted small">Documento avulso vira DOCX/XLSX/PPTX/PDF/CSV.
+          Artefatos também têm botão DOCX na lista de Artefatos.</p>
+        <label class="field">Título
+          <input id="office-title" maxlength="160" value="Documento"></label>
+        <label class="field">Conteúdo (Markdown ou texto)
+          <textarea id="office-content" rows="4" maxlength="20000"
+            placeholder="# Título&#10;Texto do documento…"></textarea></label>
+        <label class="field">Formato
+          <select id="office-format">
+            <option value="docx">DOCX (Word)</option>
+            <option value="xlsx">XLSX (Excel)</option>
+            <option value="pptx">PPTX (PowerPoint)</option>
+            <option value="pdf">PDF</option>
+            <option value="csv">CSV</option>
+          </select></label>
+        <button class="btn btn-primary" id="office-export" type="button">Exportar e baixar</button>
+        <div id="office-result" class="studio-result"></div>
+      </section>
+    </div>`;
+
+  const busy = async (btn, fn) => {
+    btn.disabled = true;
+    try { await fn(); } catch (err) { toast(err.message); }
+    finally { btn.disabled = false; }
+  };
+
+  $("#img-generate").addEventListener("click", (e) => busy(e.target, async () => {
+    const prompt = $("#img-prompt").value.trim();
+    if (!prompt) throw new Error("Descreva a imagem.");
+    const job = await api(`${API}/images/generate`, {
+      method: "POST",
+      body: JSON.stringify({ prompt, size: $("#img-size").value }),
+    });
+    showJobProgress("img-progress", job);
+    const done = await pollJob(job.poll_url,
+      (j) => showJobProgress("img-progress", j));
+    $("#img-result").innerHTML = `
+      <img class="studio-img" src="${API}/images/jobs/${done.id}/file.png"
+           alt="${esc(prompt)}">
+      <a class="btn btn-primary" href="${API}/images/jobs/${done.id}/download.png">Baixar PNG</a>`;
+    toast("Imagem pronta.");
+  }));
+
+  $("#vid-generate").addEventListener("click", (e) => busy(e.target, async () => {
+    const lines = $("#vid-slides").value.split("\n").map((s) => s.trim()).filter(Boolean);
+    if (!lines.length) throw new Error("Escreva pelo menos um slide.");
+    const job = await api(`${API}/media/video`, {
+      method: "POST",
+      body: JSON.stringify({
+        title: $("#vid-title").value.trim() || "Meu vídeo",
+        format: $("#vid-format").value,
+        slides: lines.map((caption) => ({ caption, seconds: 3 })),
+        narration_text: $("#vid-narration").value.trim(),
+      }),
+    });
+    showJobProgress("vid-progress", job);
+    const done = await pollJob(job.poll_url,
+      (j) => showJobProgress("vid-progress", j));
+    const url = done.result?.download_url;
+    $("#vid-result").innerHTML = url
+      ? `<video class="studio-img" controls src="${esc(url)}"></video>
+         <a class="btn btn-primary" href="${esc(url)}">Baixar MP4</a>`
+      : `<p class="muted">Vídeo pronto em Artefatos.</p>`;
+    toast("Vídeo pronto.");
+  }));
+
+  $("#tts-generate").addEventListener("click", (e) => busy(e.target, async () => {
+    const text = $("#tts-text").value.trim();
+    if (!text) throw new Error("Escreva o texto da voz.");
+    const resp = await fetch(`${API}/media/tts`, {
+      method: "POST", credentials: "same-origin",
+      headers: { "Content-Type": "application/json",
+                 "X-Requested-With": "PandoraAstra" },
+      body: JSON.stringify({ text }),
+    });
+    if (!resp.ok) {
+      const data = await resp.json().catch(() => null);
+      throw new Error(data?.error?.message || `Erro HTTP ${resp.status}`);
+    }
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    $("#tts-result").innerHTML =
+      `<audio controls src="${url}"></audio>
+       <a class="btn btn-primary" href="${url}" download="voz.wav">Baixar WAV</a>`;
+  }));
+
+  $("#stt-send").addEventListener("click", (e) => busy(e.target, async () => {
+    const file = $("#stt-file").files[0];
+    if (!file) throw new Error("Escolha um arquivo de áudio.");
+    const form = new FormData();
+    form.append("file", file);
+    const data = await apiForm(`${API}/media/transcribe`, form);
+    $("#stt-result").innerHTML =
+      `<p>${esc(data.text || data.transcript || JSON.stringify(data))}</p>`;
+  }));
+
+  $("#poster-generate").addEventListener("click", (e) => busy(e.target, async () => {
+    const prompt = $("#poster-prompt").value.trim();
+    if (prompt.length < 3) throw new Error("Descreva o cartaz.");
+    const data = await api(`${API}/design/generate-poster`, {
+      method: "POST", body: JSON.stringify({ prompt }),
+    });
+    const design = data.design || data;
+    $("#design-result").innerHTML = `
+      <p>Cartaz criado: <strong>${esc(design.name || "Design")}</strong></p>
+      <a class="btn btn-primary"
+         href="${API}/design/designs/${design.id}/export?format=png">Baixar PNG</a>
+      <a class="btn" href="/assets/canvas-editor.html" target="_blank"
+         rel="noopener">Editar no Canvas</a>`;
+  }));
+
+  $("#music-generate").addEventListener("click", (e) => busy(e.target, async () => {
+    const data = await api(`${API}/music/generate`, {
+      method: "POST",
+      body: JSON.stringify({ style: $("#music-style").value, bars: 8 }),
+    });
+    const track = data.track || data;
+    const url = `${API}/music/tracks/${track.id}/download`;
+    $("#music-result").innerHTML = `
+      <p><strong>${esc(track.title || "Faixa")}</strong>
+        <span class="muted small">${esc(data.label || "")}</span></p>
+      <audio controls src="${url}"></audio>
+      <a class="btn btn-primary" href="${url}">Baixar WAV</a>`;
+  }));
+
+  $("#scene-default").addEventListener("click", (e) => busy(e.target, async () => {
+    const data = await api(`${API}/studio3d/default-scene`);
+    const resp = await fetch(`${API}/studio3d/export`, {
+      method: "POST", credentials: "same-origin",
+      headers: { "Content-Type": "application/json",
+                 "X-Requested-With": "PandoraAstra" },
+      body: JSON.stringify({ scene: data.scene, format: "gltf" }),
+    });
+    if (!resp.ok) {
+      const err = await resp.json().catch(() => null);
+      throw new Error(err?.error?.message || `Erro HTTP ${resp.status}`);
+    }
+    const url = URL.createObjectURL(await resp.blob());
+    $("#scene-result").innerHTML =
+      `<a class="btn btn-primary" href="${url}" download="cena-3d.gltf">Baixar GLTF</a>`;
+  }));
+
+  $("#research-run").addEventListener("click", (e) => busy(e.target, async () => {
+    const query = $("#research-query").value.trim();
+    if (query.length < 2) throw new Error("Escreva o que pesquisar.");
+    const data = await api(`${API}/research/report`, {
+      method: "POST", body: JSON.stringify({ query }),
+    });
+    $("#research-result").innerHTML = `
+      <p><strong>${esc(data.title || "Relatório")}</strong> ·
+        ${data.total_matches ?? 0} resultado(s) em
+        ${data.documents_scanned ?? 0} documento(s).</p>
+      <pre class="studio-pre">${esc((data.markdown || "").slice(0, 4000))}</pre>
+      ${data.artifact ? `<button class="btn" id="research-artifact"
+        type="button">Abrir relatório em Artefatos</button>` : ""}`;
+    $("#research-artifact")?.addEventListener("click", () =>
+      navigate("artifact", { artifactId: data.artifact.id }));
+  }));
+
+  $("#flow-run").addEventListener("click", (e) => busy(e.target, async () => {
+    const prompt = $("#flow-prompt").value.trim();
+    if (!prompt) throw new Error("Descreva a tarefa do fluxo.");
+    const flow = await api(`${API}/flows`, {
+      method: "POST",
+      body: JSON.stringify({
+        name: $("#flow-name").value.trim() || "Meu fluxo",
+        definition: {
+          schedule: "manual",
+          nodes: [
+            { id: "ia", type: "ai_prompt", prompt },
+            { id: "doc", type: "document", title: "Resultado do fluxo",
+              template: "{{previous}}" },
+          ],
+        },
+      }),
+    });
+    const job = await api(`${API}/flows/${flow.id}/run`, {
+      method: "POST", body: JSON.stringify({ input: "" }),
+    });
+    showJobProgress("flow-progress", job);
+    const done = await pollJob(job.poll_url,
+      (j) => showJobProgress("flow-progress", j));
+    const steps = done.result?.steps || [];
+    $("#flow-result").innerHTML =
+      `<p>Fluxo concluído (${steps.length} etapa(s)).</p>` +
+      steps.map((s) => `<pre class="studio-pre">${esc(
+        String(s.output || s.result || s.status || "").slice(0, 2000))}</pre>`).join("");
+    toast("Fluxo concluído.");
+  }));
+
+  const loadPrompts = async () => {
+    try {
+      const data = await api(`${API}/office/prompts`);
+      const prompts = data.prompts || [];
+      $("#prompt-list").innerHTML = prompts.length
+        ? `<div class="list">${prompts.slice(0, 20).map((p) => `
+            <div class="row-item"><span class="grow">
+              <strong>${esc(p.title)}</strong>
+              <span class="muted small">${esc((p.content || "").slice(0, 80))}</span>
+            </span>
+            <button class="btn btn-sm" data-use-prompt="${p.id}" type="button">Usar no chat</button>
+            </div>`).join("")}</div>`
+        : `<p class="muted small">Nenhum prompt salvo ainda.</p>`;
+      document.querySelectorAll("[data-use-prompt]").forEach((b) =>
+        b.addEventListener("click", async () => {
+          const data2 = await api(
+            `${API}/office/prompts/${b.dataset.usePrompt}/use`,
+            { method: "POST" });
+          await newConversation(data2.prompt?.content || "");
+        }));
+    } catch (err) { $("#prompt-list").textContent = err.message; }
+  };
+  loadPrompts();
+  $("#prompt-save").addEventListener("click", (e) => busy(e.target, async () => {
+    const title = $("#prompt-title").value.trim();
+    const content = $("#prompt-content").value.trim();
+    if (!title || !content) throw new Error("Informe título e prompt.");
+    await api(`${API}/office/prompts`, {
+      method: "POST", body: JSON.stringify({ title, content }),
+    });
+    toast("Prompt salvo.");
+    loadPrompts();
+  }));
+
+  $("#office-export").addEventListener("click", (e) => busy(e.target, async () => {
+    const content = $("#office-content").value.trim();
+    if (!content) throw new Error("Escreva o conteúdo do documento.");
+    const format = $("#office-format").value;
+    const resp = await fetch(`${API}/office/export`, {
+      method: "POST", credentials: "same-origin",
+      headers: { "Content-Type": "application/json",
+                 "X-Requested-With": "PandoraAstra" },
+      body: JSON.stringify({
+        title: $("#office-title").value.trim() || "Documento",
+        content, format,
+      }),
+    });
+    if (!resp.ok) {
+      const data = await resp.json().catch(() => null);
+      throw new Error(data?.error?.message || `Erro HTTP ${resp.status}`);
+    }
+    const url = URL.createObjectURL(await resp.blob());
+    $("#office-result").innerHTML =
+      `<a class="btn btn-primary" href="${url}"
+          download="documento.${format}">Baixar ${format.toUpperCase()}</a>`;
+  }));
+
+  if (state.studioSection) {
+    document.getElementById(state.studioSection)
+      ?.scrollIntoView({ behavior: "smooth", block: "start" });
+    state.studioSection = null;
+  }
+}
+
+/* ---------- Notificações ---------- */
+async function refreshNotifBadge() {
+  try {
+    const data = await api(`${API}/notifications/unread-count`);
+    const n = data.unread_count || 0;
+    document.querySelectorAll(".notif-badge").forEach((el) => {
+      el.textContent = n > 99 ? "99+" : String(n);
+      el.hidden = n === 0;
+    });
+  } catch { /* sino silencioso se a rota não responder */ }
+}
+async function renderNotifications() {
+  $("#content").innerHTML = stateBoxHtml("loading", "Carregando notificações…");
+  const data = await api(`${API}/notifications`);
+  const items = data.notifications || [];
+  $("#content").innerHTML = `
+    <div class="page-head"><h2>Notificações</h2><span class="spacer"></span>
+      <button class="btn" id="notif-read-all" type="button">Marcar todas como lidas</button></div>
+    ${items.length ? `<div class="list">${items.map((n) => `
+      <div class="row-item">
+        <span class="grow">
+          <strong>${esc(n.title)}</strong>
+          ${n.read_at || n.is_read ? "" : `<span class="badge running">nova</span>`}
+          <div class="muted small">${esc(n.body || "")}</div>
+          <div class="muted small">${fmtDate(n.created_at)}</div>
+        </span>
+        <span class="row-actions">
+          <button class="btn btn-sm" data-notif-read="${n.id}" type="button">Lida</button>
+          <button class="btn btn-sm" data-notif-archive="${n.id}" type="button">Arquivar</button>
+        </span>
+      </div>`).join("")}</div>`
+      : `<div class="empty">Nenhuma notificação por aqui.</div>`}`;
+  $("#notif-read-all").addEventListener("click", async () => {
+    await api(`${API}/notifications/read-all`, { method: "POST" });
+    refreshNotifBadge();
+    renderNotifications();
+  });
+  document.querySelectorAll("[data-notif-read]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      await api(`${API}/notifications/${b.dataset.notifRead}/read`,
+        { method: "POST" });
+      refreshNotifBadge();
+      renderNotifications();
+    }));
+  document.querySelectorAll("[data-notif-archive]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      await api(`${API}/notifications/${b.dataset.notifArchive}/archive`,
+        { method: "POST" });
+      refreshNotifBadge();
+      renderNotifications();
+    }));
+  refreshNotifBadge();
+}
+
+/* ---------- Executável na tela do projeto ---------- */
+async function loadExecutablePanel(projectId) {
+  const box = $("#executable-panel");
+  if (!box) return;
+  let caps;
+  try {
+    caps = await api(`${API}/builder/executable-capabilities`);
+  } catch (err) {
+    box.innerHTML = `<h3>Gerar executável</h3>
+      <p class="muted small">Não foi possível consultar as plataformas: ${esc(err.message)}</p>`;
+    return;
+  }
+  const platforms = caps.platforms || {};
+  const labels = { windows: "Windows (.exe)", android: "Android (.apk)",
+                   macos: "macOS (.app)" };
+  box.innerHTML = `
+    <h3>Gerar executável</h3>
+    <p class="muted small">Transforma este projeto em programa instalável.
+      Build assíncrono com progresso; baixe o arquivo ao concluir.</p>
+    <div class="row-actions" style="flex-wrap:wrap">
+      ${Object.keys(labels).map((id) => {
+        const p = platforms[id] || { available: false, reason: "Sem informação." };
+        return `<button class="btn ${id === "windows" ? "btn-primary" : ""}"
+          data-build-platform="${id}" type="button"
+          ${p.available ? "" : "disabled"}
+          title="${esc(p.reason || "")}">${labels[id]}${p.available ? "" : " — indisponível"}</button>`;
+      }).join("")}
+    </div>
+    ${Object.keys(labels).filter((id) => !platforms[id]?.available)
+      .map((id) => `<p class="muted small">${labels[id]}: ${esc(platforms[id]?.reason || "")}</p>`).join("")}
+    ${jobProgressHtml("exe-progress")}
+    <div id="exe-result" class="studio-result"></div>
+    <div id="exe-history"></div>`;
+  const loadHistory = async () => {
+    try {
+      const data = await api(`${API}/builder/projects/${projectId}/executables`);
+      const builds = data.builds || [];
+      $("#exe-history").innerHTML = builds.length
+        ? `<h4>Builds anteriores</h4><div class="list">${builds.slice(0, 10).map((b) => `
+            <div class="row-item"><span class="grow">
+              <strong>${esc(b.detail || "Build")}</strong>
+              <span class="badge ${esc(b.status)}">${esc(b.status)}</span>
+              <span class="muted small">${fmtDate(b.created_at)}</span>
+            </span>
+            ${b.status === "completed" && b.result?.download_url
+              ? `<a class="btn btn-sm btn-primary" href="${esc(b.result.download_url)}">Baixar</a>` : ""}
+            </div>`).join("")}</div>` : "";
+    } catch { /* histórico é complementar */ }
+  };
+  loadHistory();
+  box.querySelectorAll("[data-build-platform]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      b.disabled = true;
+      try {
+        const job = await api(
+          `${API}/builder/projects/${projectId}/build-executable`, {
+            method: "POST",
+            body: JSON.stringify({ platform: b.dataset.buildPlatform }),
+          });
+        showJobProgress("exe-progress", job);
+        const done = await pollJob(job.poll_url,
+          (j) => showJobProgress("exe-progress", j));
+        const r = done.result || {};
+        $("#exe-result").innerHTML = `
+          <p><strong>Build pronto:</strong> ${esc(r.filename || "executável")}
+            ${r.size_bytes ? `· ${fmtBytes(r.size_bytes)}` : ""}
+            ${r.sha256 ? `<br><span class="muted small">SHA-256: ${esc(r.sha256)}</span>` : ""}</p>
+          <a class="btn btn-primary" href="${esc(r.download_url || job.poll_url + "/download")}">Baixar executável</a>`;
+        toast("Executável pronto para baixar.");
+        loadHistory();
+      } catch (err) { toast(err.message); }
+      finally { b.disabled = false; }
+    }));
+}
+
 async function boot() {
   if (location.pathname === "/confirmar-email") {
     const token = new URLSearchParams(location.search).get("token") || "";
@@ -3028,6 +3687,7 @@ async function boot() {
   $("#workspace-name").textContent = state.workspace?.name || "";
   state.provider = await api("/api/v1/providers/status").catch(() => null);
   updateProviderChip();
+  refreshNotifBadge();
   navigate(location.pathname === "/planos" ? "plans"
     : location.pathname === "/perfil" ? "profile"
     : location.pathname === "/admin" && state.user.role === "OWNER" ? "admin" : "home");
@@ -3131,4 +3791,12 @@ if (location.pathname === "/redefinir-senha") {
   initReset();
 } else {
   boot();
+}
+
+/* Sino de notificações + PWA (service worker só da casca pública). */
+$("#btn-notifications")?.addEventListener("click", () => navigate("notifications"));
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  });
 }

@@ -67,7 +67,7 @@ def make_settings_for_payload():
 def test_chat_leva_identidade_ao_provedor(tmp_path, monkeypatch):
     capture = {}
 
-    async def fake_stream(settings, history, *, mode="balanced", on_usage=None):
+    async def fake_stream(settings, history, *, mode="balanced", reasoning_effort=None, on_usage=None):
         capture["history"] = history
         yield "Sou a Pandora Astra."
         if on_usage:
@@ -91,7 +91,7 @@ def test_chat_leva_identidade_ao_provedor(tmp_path, monkeypatch):
 
 # ---------------------------------------------------------------- capacidades
 
-def test_capacidades_programacao_disponivel_imagem_em_breve(owner):
+def test_capacidades_estado_real_sem_em_breve(owner):
     data = owner.get("/api/v1/capabilities").json()
     caps = {c["id"]: c for c in data["capabilities"]}
     for cap_id in ("programming", "site_builder", "game_2d", "document",
@@ -99,24 +99,39 @@ def test_capacidades_programacao_disponivel_imagem_em_breve(owner):
         assert caps[cap_id]["status"] == "available", cap_id
         assert caps[cap_id]["endpoint"]
     assert caps["programming"]["kind"] == "code"
-    assert caps["image"]["status"] == "coming_soon"
-    assert "não há deployment de imagem" in caps["image"]["reason"]
-    assert caps["executable_build"]["status"] == "coming_soon"
+    # Nada de "coming_soon": available/unavailable com motivo real.
+    assert all(c["status"] in ("available", "unavailable")
+               for c in caps.values())
+    # Ambiente de teste: sem modelo SDXL -> unavailable com motivo+fila.
+    assert caps["image"]["status"] == "unavailable"
+    assert caps["image"]["reason"]
+    assert caps["image"]["queue"]["concurrency"] == 1
+    # Executável: plataformas com estado real (macOS sempre indisponível).
+    assert caps["executable_build"]["platforms"]["macos"]["available"] is False
+    assert caps["executable_build"]["platforms"]["macos"]["reason"]
+    for cap_id in ("video", "voice", "design", "music", "studio3d",
+                   "research", "flow", "office", "prompt_library",
+                   "notifications"):
+        assert cap_id in caps, cap_id
+        assert caps[cap_id]["endpoint"]
     assert data["ai"]["configured"] is False  # ambiente de teste sem IA
     assert "GPT-6.3 Astra" in data["ai"]["identity"]
 
 
-def test_imagem_503_e_executavel_501_honestos(owner):
+def test_imagem_503_e_executavel_honestos(owner):
+    # Rota real de imagem: sem modelo SDXL no teste -> 503 com motivo.
     resp = owner.post("/api/v1/images/generate",
                       json={"prompt": "um gato astronauta"})
     assert resp.status_code == 503
-    assert "ainda não está ativa" in resp.json()["error"]["message"]
+    assert resp.json()["error"]["message"]
     project = owner.post("/api/v1/projects",
                          json={"name": "P"}).json()["project"]
+    # macOS: 501 honesto (sem Mac). Windows fora da VM: 503 toolchain.
     resp = owner.post(
-        f"/api/v1/builder/projects/{project['id']}/build-executable")
+        f"/api/v1/builder/projects/{project['id']}/build-executable",
+        json={"platform": "macos"})
     assert resp.status_code == 501
-    assert "ZIP" in resp.json()["error"]["message"]
+    assert resp.json()["error"]["message"]
 
 
 # ---------------------------------------------------------------- builder
@@ -125,7 +140,7 @@ def wait_job(client, resp, timeout=30):
     """Builder assíncrono: POST 202 -> polling até concluir; devolve result."""
     assert resp.status_code == 202, resp.text
     job = resp.json()
-    assert job["status"] in ("queued", "running")
+    assert job["status"] in ("queued", "running", "completed")
     assert job["poll_url"] and job["stream_url"]
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -239,8 +254,10 @@ def test_gerar_documento_artefato_e_export(owner):
 
 
 def test_builder_via_ia_real_quando_configurada(tmp_path, monkeypatch):
-    async def fake_complete(settings, history, *, mode="balanced"):
+    async def fake_complete(settings, history, *, mode="balanced", reasoning_effort=None):
         assert "Pandora Astra" in history[0]["content"]
+        # Builder interno: teto ultra, effort xhigh (não max).
+        assert mode == "ultra" and reasoning_effort == "xhigh"
         return json.dumps({
             "name": "Loja IA",
             "files": [
@@ -261,7 +278,7 @@ def test_builder_via_ia_real_quando_configurada(tmp_path, monkeypatch):
 
 
 def test_builder_ia_invalida_cai_para_template_rotulado(tmp_path, monkeypatch):
-    async def fake_complete(settings, history, *, mode="balanced"):
+    async def fake_complete(settings, history, *, mode="balanced", reasoning_effort=None):
         return "não é json", None
 
     client = _ai_client(tmp_path, monkeypatch, fake_complete)

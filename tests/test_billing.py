@@ -43,6 +43,8 @@ def stripe_event(event_id="evt_test_1", user_id=1, plan_id="pro"):
             "client_reference_id": f"pandora_astra:{user_id}:{plan_id}",
             "payment_status": "paid",
             "status": "complete",
+            "amount_total": 1990,
+            "currency": "usd",
             "subscription": "sub_test_123",
             "customer_details": {"email": "dono@exemplo.com"},
             "metadata": {"app": "pandora_astra", "plan_id": plan_id},
@@ -72,7 +74,8 @@ def test_catalogo_precos_aprovados_ativos(billing_client):
     assert data["billing"]["stripe_configured"] is True
     # MP aplicação própria Pandora Astra: 5 planos BRL ativos (2026-12-23).
     assert data["billing"]["mercadopago_configured"] is True
-    assert data["billing"]["mercadopago_token_configured"] is False  # token no cofre, não na VM
+    assert "mercadopago_token_configured" not in data["billing"]
+    assert "stripe_webhook_secret_configured" not in data["billing"]
     prices = {p["id"]: (p["price_brl_cents"], p["price_usd_cents"])
               for p in data["plans"]}
     assert prices == {
@@ -272,10 +275,11 @@ def test_webhook_secret_bootstrap_uma_vez_e_assinatura(tmp_path, monkeypatch):
         assert resp.status_code == 200, resp.text
         assert secret not in resp.text
         assert f"MERCADOPAGO_WEBHOOK_SECRET={secret}" in env_file.read_text()
-        # Segunda gravação sem token interno: recusada (trava anti-troca).
-        again = c.post("/api/v1/admin/webhook-secret/mercadopago",
-                       json={"secret": "outra-chave-1234567890abcd"})
-        assert again.status_code == 409
+        # Sem sessão OWNER e sem token interno: recusada sempre (C1).
+        with TestClient(c.app) as anon:
+            again = anon.post("/api/v1/admin/webhook-secret/mercadopago",
+                              json={"secret": "outra-chave-1234567890abcd"})
+            assert again.status_code == 401
         # Assinatura inválida agora é recusada com 400.
         payload = {"id": 111, "type": "subscription_preapproval",
                    "data": {"id": "preapproval_x"}}

@@ -1,0 +1,478 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#080A10">
+<meta name="description" content="Pandora Astra — Estúdio 3D: monte cenas com primitivas, materiais e luzes, salve na sua conta e exporte GLTF/OBJ.">
+<title>Pandora Astra — Estúdio 3D</title>
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<style>
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:#080A10;color:#F4F6FC;
+    font-family:"Inter","Segoe UI",system-ui,-apple-system,sans-serif}
+  #layout{display:flex;height:100dvh}
+  #viewport{flex:1;position:relative;min-width:0}
+  #viewport canvas{display:block}
+  #panel{width:320px;max-width:88vw;overflow-y:auto;padding:14px;
+    background:#0D1120;border-left:1px solid rgba(161,172,194,.25)}
+  h1{font-size:19px;margin:0 0 2px}
+  .sub{color:#A1ACC2;font-size:12.5px;margin:0 0 12px;line-height:1.45}
+  h2{font-size:13px;text-transform:uppercase;letter-spacing:.08em;
+    color:#32D5FF;margin:18px 0 8px}
+  .row{display:flex;flex-wrap:wrap;gap:6px}
+  button{background:#171E36;color:#F4F6FC;border:1px solid rgba(161,172,194,.35);
+    border-radius:9px;padding:7px 10px;font-size:13px;cursor:pointer}
+  button:hover{border-color:#32D5FF}
+  button.primary{background:#8366FF;border-color:#8366FF;font-weight:600}
+  button.danger:hover{border-color:#FF647C;color:#FF647C}
+  button.selected{border-color:#32D5FF;background:#1B2A4A}
+  #object-list{display:flex;flex-direction:column;gap:5px}
+  #object-list button{text-align:left}
+  label{display:block;font-size:12px;color:#A1ACC2;margin:8px 0 3px}
+  input,select{width:100%;background:#111830;color:#F4F6FC;
+    border:1px solid rgba(161,172,194,.35);border-radius:8px;
+    padding:7px 9px;font-size:13px}
+  input[type=color]{height:36px;padding:3px}
+  input[type=range]{padding:0}
+  .vec{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px}
+  .check{display:flex;align-items:center;gap:8px;font-size:13px;color:#F4F6FC}
+  .check input{width:auto}
+  #status{position:absolute;left:12px;bottom:12px;max-width:min(520px,90%);
+    background:rgba(13,17,32,.88);border:1px solid rgba(161,172,194,.35);
+    border-radius:10px;padding:9px 12px;font-size:13px;line-height:1.45}
+  #hint{position:absolute;left:12px;top:12px;background:rgba(13,17,32,.72);
+    border-radius:999px;padding:6px 12px;font-size:12.5px;color:#D6DCEC}
+  @media (max-width:760px){
+    #layout{flex-direction:column}
+    #viewport{flex:1;min-height:46dvh}
+    #panel{width:100%;max-width:none;border-left:none;
+      border-top:1px solid rgba(161,172,194,.25)}
+  }
+</style>
+<script type="importmap">
+{"imports":{
+  "three":"https://unpkg.com/three@0.160.0/build/three.module.js",
+  "three/addons/":"https://unpkg.com/three@0.160.0/examples/jsm/"
+}}
+</script>
+</head>
+<body>
+<div id="layout">
+  <div id="viewport">
+    <div id="hint">Arraste para orbitar · roda do mouse = zoom · botão direito = mover câmera</div>
+    <div id="status">Carregando o Estúdio 3D…</div>
+  </div>
+  <aside id="panel">
+    <h1>Estúdio 3D</h1>
+    <p class="sub">Monte a cena no navegador, salve na sua conta Pandora Astra
+      e exporte em GLTF ou OBJ (exportação gerada por código no servidor).</p>
+
+    <label for="scene-name">Nome da cena</label>
+    <input id="scene-name" value="Minha cena 3D" maxlength="120">
+    <label for="background">Cor de fundo</label>
+    <input id="background" type="color" value="#080a10">
+
+    <h2>Adicionar objeto</h2>
+    <div class="row" id="add-buttons"></div>
+
+    <h2>Objetos da cena</h2>
+    <div id="object-list"></div>
+
+    <div id="inspector" hidden>
+      <h2>Objeto selecionado</h2>
+      <label for="obj-name">Nome</label>
+      <input id="obj-name" maxlength="80">
+      <label>Posição (x, y, z)</label>
+      <div class="vec" id="obj-position"></div>
+      <label>Rotação em graus (x, y, z)</label>
+      <div class="vec" id="obj-rotation"></div>
+      <label>Escala (x, y, z)</label>
+      <div class="vec" id="obj-scale"></div>
+      <label for="mat-color">Cor do material</label>
+      <input id="mat-color" type="color" value="#8366ff">
+      <label for="mat-roughness">Rugosidade <span id="rough-val"></span></label>
+      <input id="mat-roughness" type="range" min="0" max="1" step="0.01">
+      <label for="mat-metalness">Metalicidade <span id="metal-val"></span></label>
+      <input id="mat-metalness" type="range" min="0" max="1" step="0.01">
+      <label for="mat-opacity">Opacidade <span id="opacity-val"></span></label>
+      <input id="mat-opacity" type="range" min="0.05" max="1" step="0.01">
+      <label class="check"><input id="mat-wireframe" type="checkbox"> Aramado (wireframe)</label>
+      <div class="row" style="margin-top:10px">
+        <button id="duplicate" type="button">Duplicar</button>
+        <button id="delete" type="button" class="danger">Excluir objeto</button>
+      </div>
+    </div>
+
+    <h2>Luzes</h2>
+    <div class="row">
+      <button data-light="ambient" type="button">+ Ambiente</button>
+      <button data-light="directional" type="button">+ Direcional</button>
+      <button data-light="point" type="button">+ Pontual</button>
+    </div>
+    <div id="light-list"></div>
+
+    <h2>Salvar e exportar</h2>
+    <div class="row">
+      <button id="save" type="button" class="primary">Salvar na minha conta</button>
+      <button id="export-gltf" type="button">Exportar GLTF</button>
+      <button id="export-obj" type="button">Exportar OBJ</button>
+      <button id="download-json" type="button">Baixar JSON da cena</button>
+    </div>
+    <label for="saved-scenes">Minhas cenas salvas (e compartilhadas comigo)</label>
+    <select id="saved-scenes"><option value="">— entrar para listar —</option></select>
+    <div class="row" style="margin-top:6px">
+      <button id="load-scene" type="button">Abrir cena selecionada</button>
+      <button id="refresh-scenes" type="button">Atualizar lista</button>
+    </div>
+
+    <h2>Colaboração</h2>
+    <p class="sub">Convide por e-mail para o seu workspace: visualizador só lê/baixa;
+      editor também edita cenas e faixas. A pessoa aceita entrando com o mesmo e-mail.</p>
+    <label for="invite-email">E-mail do convidado</label>
+    <input id="invite-email" type="email" placeholder="pessoa@exemplo.com">
+    <label for="invite-role">Papel</label>
+    <select id="invite-role">
+      <option value="viewer">Visualizador (só leitura)</option>
+      <option value="editor">Editor (lê e edita)</option>
+    </select>
+    <div class="row" style="margin-top:8px">
+      <button id="invite" type="button">Enviar convite</button>
+      <button id="members" type="button">Ver membros</button>
+    </div>
+    <div id="members-list" class="sub" style="margin-top:8px"></div>
+  </aside>
+</div>
+
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+
+const PRIMITIVES = {box:"Cubo", sphere:"Esfera", cylinder:"Cilindro",
+  cone:"Cone", torus:"Toro", plane:"Plano"};
+const COLORS = ["#8366ff","#32d5ff","#ff647c","#ffd166","#5eead4","#f4f6fc"];
+const $ = (id) => document.getElementById(id);
+const status = (msg) => { $("status").textContent = msg; };
+
+const viewport = $("viewport");
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+viewport.appendChild(renderer.domElement);
+const threeScene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 200);
+camera.position.set(6, 5, 8);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.target.set(0, 0.7, 0);
+
+function resize(){
+  const w = viewport.clientWidth, h = viewport.clientHeight;
+  renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix();
+}
+addEventListener("resize", resize); resize();
+renderer.setAnimationLoop(() => { controls.update(); renderer.render(threeScene, camera); });
+
+// Estado editável = mesmo JSON que a API salva/exporta.
+let scene = null, selectedId = null, savedSceneId = null, counter = 0;
+const meshes = new Map(), lightObjects = [];
+
+function geometryFor(type){
+  switch(type){
+    case "sphere": return new THREE.SphereGeometry(0.5, 32, 24);
+    case "cylinder": return new THREE.CylinderGeometry(0.5, 0.5, 1, 32);
+    case "cone": return new THREE.ConeGeometry(0.5, 1, 32);
+    case "torus": return new THREE.TorusGeometry(0.34, 0.16, 18, 36);
+    case "plane": return new THREE.PlaneGeometry(1, 1);
+    default: return new THREE.BoxGeometry(1, 1, 1);
+  }
+}
+
+function rebuild(){
+  for (const mesh of meshes.values()){ threeScene.remove(mesh); mesh.geometry.dispose(); }
+  meshes.clear();
+  for (const light of lightObjects) threeScene.remove(light);
+  lightObjects.length = 0;
+  threeScene.background = new THREE.Color(scene.background);
+  $("background").value = scene.background;
+  $("scene-name").value = scene.name;
+  for (const obj of scene.objects){
+    const m = obj.material;
+    const mesh = new THREE.Mesh(geometryFor(obj.type),
+      new THREE.MeshStandardMaterial({color:m.color, roughness:m.roughness,
+        metalness:m.metalness, opacity:m.opacity, transparent:m.opacity < 1,
+        wireframe:m.wireframe, side: obj.type === "plane" ? THREE.DoubleSide : THREE.FrontSide}));
+    mesh.position.set(...obj.position);
+    mesh.rotation.set(...obj.rotation.map(THREE.MathUtils.degToRad));
+    mesh.scale.set(...obj.scale);
+    mesh.userData.id = obj.id;
+    if (obj.id === selectedId){
+      const box = new THREE.BoxHelper(mesh, 0x32d5ff); mesh.add(box);
+    }
+    threeScene.add(mesh); meshes.set(obj.id, mesh);
+  }
+  for (const light of scene.lights){
+    let obj;
+    if (light.type === "ambient") obj = new THREE.AmbientLight(light.color, light.intensity);
+    else if (light.type === "point"){
+      obj = new THREE.PointLight(light.color, light.intensity * 30);
+      obj.position.set(...light.position);
+    } else {
+      obj = new THREE.DirectionalLight(light.color, light.intensity);
+      obj.position.set(...light.position);
+    }
+    threeScene.add(obj); lightObjects.push(obj);
+  }
+  renderObjectList(); renderLightList(); renderInspector();
+}
+
+function selected(){ return scene.objects.find(o => o.id === selectedId) || null; }
+
+function renderObjectList(){
+  const list = $("object-list"); list.innerHTML = "";
+  if (!scene.objects.length) list.innerHTML = '<p class="sub">Nenhum objeto ainda.</p>';
+  for (const obj of scene.objects){
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.textContent = `${obj.name} (${PRIMITIVES[obj.type]})`;
+    btn.className = obj.id === selectedId ? "selected" : "";
+    btn.onclick = () => { selectedId = obj.id; rebuild(); };
+    list.appendChild(btn);
+  }
+}
+
+function vecInputs(containerId, values, step, onChange){
+  const box = $(containerId); box.innerHTML = "";
+  values.forEach((value, i) => {
+    const input = document.createElement("input");
+    input.type = "number"; input.step = step; input.value = value;
+    input.oninput = () => { const v = parseFloat(input.value);
+      if (Number.isFinite(v)){ values[i] = v; onChange(); } };
+    box.appendChild(input);
+  });
+}
+
+function renderInspector(){
+  const obj = selected();
+  $("inspector").hidden = !obj;
+  if (!obj) return;
+  $("obj-name").value = obj.name;
+  $("obj-name").oninput = (e) => { obj.name = e.target.value; renderObjectList(); };
+  vecInputs("obj-position", obj.position, "0.1", rebuild);
+  vecInputs("obj-rotation", obj.rotation, "5", rebuild);
+  vecInputs("obj-scale", obj.scale, "0.1", rebuild);
+  const m = obj.material;
+  $("mat-color").value = m.color;
+  $("mat-color").oninput = (e) => { m.color = e.target.value; rebuild(); };
+  const bind = (id, key, labelId) => {
+    const input = $(id); input.value = m[key];
+    $(labelId).textContent = `(${Number(m[key]).toFixed(2)})`;
+    input.oninput = () => { m[key] = parseFloat(input.value);
+      $(labelId).textContent = `(${m[key].toFixed(2)})`; rebuild(); };
+  };
+  bind("mat-roughness", "roughness", "rough-val");
+  bind("mat-metalness", "metalness", "metal-val");
+  bind("mat-opacity", "opacity", "opacity-val");
+  $("mat-wireframe").checked = m.wireframe;
+  $("mat-wireframe").onchange = (e) => { m.wireframe = e.target.checked; rebuild(); };
+}
+
+function renderLightList(){
+  const list = $("light-list"); list.innerHTML = "";
+  scene.lights.forEach((light, i) => {
+    const row = document.createElement("div");
+    row.className = "row"; row.style.marginTop = "6px";
+    const label = document.createElement("span");
+    label.textContent = `${light.type} · intensidade`;
+    label.style.fontSize = "12.5px";
+    const range = document.createElement("input");
+    range.type = "range"; range.min = "0"; range.max = "3"; range.step = "0.05";
+    range.value = light.intensity; range.style.width = "110px";
+    range.oninput = () => { light.intensity = parseFloat(range.value); rebuild(); };
+    const color = document.createElement("input");
+    color.type = "color"; color.value = light.color; color.style.width = "44px";
+    color.oninput = () => { light.color = color.value; rebuild(); };
+    const del = document.createElement("button");
+    del.type = "button"; del.textContent = "Remover"; del.className = "danger";
+    del.onclick = () => { scene.lights.splice(i, 1); rebuild(); };
+    row.append(label, range, color, del); list.appendChild(row);
+  });
+}
+
+for (const [type, label] of Object.entries(PRIMITIVES)){
+  const btn = document.createElement("button");
+  btn.type = "button"; btn.textContent = "+ " + label;
+  btn.onclick = () => {
+    counter += 1;
+    const obj = {id:`${type}-${Date.now()}-${counter}`, type,
+      name:`${label} ${counter}`,
+      position:[(counter % 5) - 2, type === "plane" ? 0 : 0.75, 0],
+      rotation: type === "plane" ? [-90,0,0] : [0,0,0],
+      scale: type === "plane" ? [8,8,1] : [1.4,1.4,1.4],
+      material:{color:COLORS[counter % COLORS.length], roughness:0.45,
+        metalness:0.15, opacity:1, wireframe:false}};
+    scene.objects.push(obj); selectedId = obj.id; rebuild();
+    status(`${label} adicionado. Ajuste posição, rotação, escala e material no painel.`);
+  };
+  $("add-buttons").appendChild(btn);
+}
+document.querySelectorAll("[data-light]").forEach(btn => {
+  btn.onclick = () => {
+    if (scene.lights.length >= 8){ status("Limite de 8 luzes por cena."); return; }
+    scene.lights.push({id:`luz-${Date.now()}`, type:btn.dataset.light,
+      color:"#ffffff", intensity: btn.dataset.light === "ambient" ? 0.6 : 1.4,
+      position:[5,8,5]});
+    rebuild();
+  };
+});
+$("duplicate").onclick = () => {
+  const obj = selected(); if (!obj) return;
+  const copy = JSON.parse(JSON.stringify(obj));
+  copy.id = `${obj.type}-${Date.now()}`; copy.name += " (cópia)";
+  copy.position = [obj.position[0] + 1.2, obj.position[1], obj.position[2]];
+  scene.objects.push(copy); selectedId = copy.id; rebuild();
+};
+$("delete").onclick = () => {
+  scene.objects = scene.objects.filter(o => o.id !== selectedId);
+  selectedId = scene.objects[0]?.id || null; rebuild();
+};
+$("scene-name").oninput = (e) => { scene.name = e.target.value; };
+$("background").oninput = (e) => { scene.background = e.target.value; rebuild(); };
+renderer.domElement.addEventListener("pointerdown", (event) => {
+  const rect = renderer.domElement.getBoundingClientRect();
+  const pointer = new THREE.Vector2(
+    ((event.clientX - rect.left) / rect.width) * 2 - 1,
+    -((event.clientY - rect.top) / rect.height) * 2 + 1);
+  const hit = new THREE.Raycaster();
+  hit.setFromCamera(pointer, camera);
+  const found = hit.intersectObjects([...meshes.values()], false)[0];
+  if (found){ selectedId = found.object.userData.id; rebuild(); }
+});
+
+function currentScene(){
+  return {...scene, camera:{position:camera.position.toArray(),
+    target:controls.target.toArray()}};
+}
+async function api(path, options = {}){
+  const resp = await fetch(path, {credentials:"same-origin",
+    headers:{"Content-Type":"application/json"}, ...options});
+  if (resp.status === 401) throw new Error(
+    "Entre na sua conta Pandora Astra (mesmo navegador) para salvar, exportar pela API e convidar.");
+  if (!resp.ok){
+    let detail = `Erro ${resp.status}`;
+    try { detail = (await resp.json()).error?.message || detail; } catch {}
+    throw new Error(detail);
+  }
+  return resp;
+}
+$("save").onclick = async () => {
+  try {
+    status("Salvando cena…");
+    const body = JSON.stringify({scene: currentScene()});
+    const resp = savedSceneId
+      ? await api(`/api/v1/studio3d/scenes/${savedSceneId}`, {method:"PUT", body})
+      : await api("/api/v1/studio3d/scenes", {method:"POST", body});
+    const data = await resp.json();
+    savedSceneId = data.scene.id;
+    status(`Cena "${data.scene.name}" salva na sua conta (id ${savedSceneId}).`);
+    refreshScenes();
+  } catch (err){ status(err.message); }
+};
+async function exportScene(format){
+  try {
+    status(`Gerando ${format.toUpperCase()} no servidor…`);
+    const resp = await api("/api/v1/studio3d/export", {method:"POST",
+      body: JSON.stringify({scene: currentScene(), format})});
+    const blob = await resp.blob();
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = `${scene.name.replace(/[^\w-]+/g,"-") || "cena-3d"}.${format}`;
+    link.click(); URL.revokeObjectURL(link.href);
+    status(`Arquivo ${format.toUpperCase()} baixado.`);
+  } catch (err){ status(err.message); }
+}
+$("export-gltf").onclick = () => exportScene("gltf");
+$("export-obj").onclick = () => exportScene("obj");
+$("download-json").onclick = () => {
+  const blob = new Blob([JSON.stringify(currentScene(), null, 2)],
+    {type:"application/json"});
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob); link.download = "cena-3d.json";
+  link.click(); URL.revokeObjectURL(link.href);
+};
+async function refreshScenes(){
+  try {
+    const data = await (await api("/api/v1/studio3d/scenes")).json();
+    const select = $("saved-scenes"); select.innerHTML = "";
+    const all = [...data.scenes.map(s => ({...s, shared:false})),
+                 ...data.shared_scenes.map(s => ({...s, shared:true}))];
+    if (!all.length) select.innerHTML = '<option value="">— nenhuma cena salva —</option>';
+    for (const item of all){
+      const option = document.createElement("option");
+      option.value = item.id;
+      option.textContent = `${item.name}${item.shared ? ` (compartilhada · ${item.access_role})` : ""}`;
+      select.appendChild(option);
+    }
+  } catch (err){
+    $("saved-scenes").innerHTML = '<option value="">— entrar para listar —</option>';
+  }
+}
+$("refresh-scenes").onclick = refreshScenes;
+$("load-scene").onclick = async () => {
+  const id = $("saved-scenes").value;
+  if (!id){ status("Selecione uma cena salva primeiro."); return; }
+  try {
+    const data = await (await api(`/api/v1/studio3d/scenes/${id}`)).json();
+    scene = data.scene.scene; savedSceneId = data.scene.id;
+    selectedId = scene.objects[0]?.id || null;
+    camera.position.set(...scene.camera.position);
+    controls.target.set(...scene.camera.target);
+    rebuild();
+    status(`Cena "${scene.name}" aberta (seu papel: ${data.scene.access_role}).`);
+  } catch (err){ status(err.message); }
+};
+$("invite").onclick = async () => {
+  const email = $("invite-email").value.trim();
+  if (!email){ status("Informe o e-mail do convidado."); return; }
+  try {
+    const data = await (await api("/api/v1/collaboration/invites", {
+      method:"POST",
+      body: JSON.stringify({email, role: $("invite-role").value})})).json();
+    const invite = data.invite;
+    status(invite.email_status === "sent"
+      ? `Convite enviado para ${email}.`
+      : `Convite criado para ${email} (e-mail: ${invite.email_status}). ` +
+        `Compartilhe o link: ${invite.invite_link}`);
+  } catch (err){ status(err.message); }
+};
+$("members").onclick = async () => {
+  try {
+    const data = await (await api("/api/v1/collaboration/members")).json();
+    const lines = [`Dono: ${data.owner.name} (${data.owner.email})`,
+      ...data.members.map(m => `${m.name} (${m.email}) — ${m.role}`)];
+    $("members-list").textContent = lines.join(" · ");
+  } catch (err){ status(err.message); }
+};
+
+// Cena inicial: tenta a padrão da API; sem login, monta local equivalente.
+scene = {name:"Minha cena 3D", background:"#080a10",
+  objects:[
+    {id:"chao", type:"plane", name:"Chão", position:[0,0,0],
+     rotation:[-90,0,0], scale:[12,12,1],
+     material:{color:"#141a2e", roughness:0.9, metalness:0, opacity:1, wireframe:false}},
+    {id:"cubo", type:"box", name:"Cubo", position:[0,0.75,0],
+     rotation:[0,30,0], scale:[1.5,1.5,1.5],
+     material:{color:"#8366ff", roughness:0.35, metalness:0.2, opacity:1, wireframe:false}},
+    {id:"esfera", type:"sphere", name:"Esfera", position:[2.2,0.7,0.6],
+     rotation:[0,0,0], scale:[1.4,1.4,1.4],
+     material:{color:"#32d5ff", roughness:0.2, metalness:0.4, opacity:1, wireframe:false}}],
+  lights:[
+    {id:"luz-1", type:"ambient", color:"#ffffff", intensity:0.55, position:[0,0,0]},
+    {id:"luz-2", type:"directional", color:"#ffffff", intensity:1.6, position:[6,10,4]}],
+  camera:{position:[6,5,8], target:[0,0.7,0]}};
+selectedId = "cubo";
+rebuild();
+status("Estúdio pronto. Monte a cena; para salvar/exportar pela API, entre na sua conta neste navegador.");
+refreshScenes();
+</script>
+</body>
+</html>

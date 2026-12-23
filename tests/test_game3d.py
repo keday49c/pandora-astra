@@ -137,7 +137,7 @@ def test_generate_game3d_sem_ia_cai_no_template_rotulado(tmp_path):
 def test_generate_game3d_via_ia_spec_three_e_genero(tmp_path, monkeypatch):
     capture = {}
 
-    async def fake_complete(settings, history, *, mode="balanced"):
+    async def fake_complete(settings, history, *, mode="balanced", reasoning_effort=None):
         capture["system"] = history[0]["content"]
         capture["user"] = history[1]["content"]
         return json.dumps({
@@ -171,7 +171,7 @@ def test_generate_game3d_via_ia_spec_three_e_genero(tmp_path, monkeypatch):
 
 
 def test_generate_game3d_ia_sem_three_cai_no_template(tmp_path, monkeypatch):
-    async def fake_complete(settings, history, *, mode="balanced"):
+    async def fake_complete(settings, history, *, mode="balanced", reasoning_effort=None):
         return json.dumps({
             "name": "Falso 3D",
             "files": [

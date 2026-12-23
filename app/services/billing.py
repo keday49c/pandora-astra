@@ -33,6 +33,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import time
 import urllib.parse
 
@@ -154,16 +155,10 @@ def billing_status(settings: Settings) -> dict:
         # Stripe vende via links públicos próprios: configurado sem chave na VM.
         "stripe_configured": all(stripe_link_url(p) for p in PLAN_IDS),
         "stripe_links_configured": all(stripe_link_url(p) for p in PLAN_IDS),
-        "stripe_api_key_configured": bool(settings.stripe_secret_key),
-        "stripe_webhook_secret_configured": bool(settings.stripe_webhook_secret),
         # MP só quando a aplicação própria existir e os planos forem criados.
         "mercadopago_configured": all(mercadopago_plan_id(p) for p in PLAN_IDS),
         "mercadopago_plans_configured": all(
             mercadopago_plan_id(p) for p in PLAN_IDS
-        ),
-        "mercadopago_token_configured": bool(settings.mercadopago_token),
-        "mercadopago_webhook_secret_configured": bool(
-            settings.mercadopago_webhook_secret
         ),
         "prices_active": True,
         "currency_by_provider": {"mercadopago": "BRL", "stripe": "USD"},
@@ -445,6 +440,14 @@ def verify_mercadopago_signature(
     ts, signature = parts.get("ts"), parts.get("v1")
     if not ts or not signature:
         return False
+    try:
+        ts_int = int(ts)
+    except ValueError:
+        return False
+    # MP envia ts em segundos ou milissegundos conforme a integração.
+    ts_seconds = ts_int / 1000 if ts_int > 10_000_000_000 else ts_int
+    if abs(time.time() - ts_seconds) > 300:
+        return False
     manifest = f"id:{str(data_id).lower()};request-id:{request_id or ''};ts:{ts};"
     expected = hmac.new(
         secret.encode(), manifest.encode(), hashlib.sha256
@@ -454,7 +457,9 @@ def verify_mercadopago_signature(
 
 # ------------------------------------------------------------- entitlement
 ACTIVE_STATUSES = {"active", "trialing", "authorized", "approved", "paid"}
-ENDED_STATUSES = {"canceled", "cancelled", "deleted", "expired", "paused"}
+ENDED_STATUSES = {"canceled", "cancelled", "deleted", "expired", "paused",
+                  "refunded", "rejected", "unpaid", "incomplete_expired",
+                  "chargeback"}
 
 
 def _find_user(user_id: int | None, email: str | None):
@@ -524,7 +529,12 @@ def apply_confirmed_subscription(
     if status in ACTIVE_STATUSES:
         new_plan = plan_id
     elif status in ENDED_STATUSES:
-        new_plan = "free"
+        # Só rebaixa se não restar outra assinatura ativa do usuário.
+        other = db.query_one(
+            "SELECT plan_id FROM subscriptions WHERE user_id = ?"
+            " AND status IN ('active','trialing','authorized','approved','paid')"
+            " ORDER BY id DESC LIMIT 1", (user["id"],))
+        new_plan = other["plan_id"] if other else "free"
     if new_plan and user["plan_id"] != new_plan:
         db.execute(
             "UPDATE users SET plan_id = ? WHERE id = ?", (new_plan, user["id"])
@@ -543,21 +553,26 @@ def record_event(
 ) -> tuple[bool, int | None]:
     """Registra evento de webhook idempotente. Retorna (novo?, id)."""
     ensure_tables()
+    # INSERT OR IGNORE + rowcount via lastrowid: duplicado concorrente
+    # nunca vira IntegrityError 500 nem envenena a idempotência.
+    from .. import db as _db
+    with _db._lock:
+        conn = _db.get_conn()
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO billing_events"
+            " (provider, event_id, event_type, payload, signature_valid,"
+            "  status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (provider, event_id, event_type,
+             json.dumps(payload, ensure_ascii=False)[:20000],
+             None if signature_valid is None else int(signature_valid),
+             "pending_reconciliation", now_iso()))
+        conn.commit()
+        if cur.rowcount == 1:
+            return True, int(cur.lastrowid)
     existing = db.query_one(
         "SELECT id FROM billing_events WHERE provider = ? AND event_id = ?",
-        (provider, event_id),
-    )
-    if existing:
-        return False, int(existing["id"])
-    row_id = db.execute(
-        "INSERT INTO billing_events (provider, event_id, event_type, payload,"
-        " signature_valid, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (provider, event_id, event_type,
-         json.dumps(payload, ensure_ascii=False)[:20000],
-         None if signature_valid is None else int(signature_valid),
-         "pending_reconciliation", now_iso()),
-    )
-    return True, row_id
+        (provider, event_id))
+    return False, int(existing["id"]) if existing else None
 
 
 def mark_event(row_id: int | None, status: str, detail: str = "") -> None:
@@ -572,6 +587,11 @@ def mark_event(row_id: int | None, status: str, detail: str = "") -> None:
 
 
 # ------------------------------------------- confirmação por API (provedor)
+def _safe_provider_id(value) -> str | None:
+    text = str(value or "")
+    return text if re.fullmatch(r"[A-Za-z0-9_\-]{1,128}", text) else None
+
+
 async def fetch_stripe_object(settings: Settings, path: str) -> dict | None:
     """GET na API Stripe com a chave PRÓPRIA configurada (se houver)."""
     if not settings.stripe_secret_key:
@@ -600,15 +620,35 @@ async def confirm_stripe_event(settings: Settings, event: dict) -> dict:
     obj = (event.get("data") or {}).get("object") or {}
     event_type = event.get("type", "")
     if event_type == "checkout.session.completed":
+        session_id = _safe_provider_id(obj.get("id"))
+        if not session_id:
+            return {"confirmed": False, "reason": "invalid_id"}
         session = await fetch_stripe_object(
-            settings, f"/v1/checkout/sessions/{obj.get('id')}"
+            settings, f"/v1/checkout/sessions/{session_id}"
         )
         if session is None:
             return {"confirmed": False, "reason": "api_unavailable"}
-        if session.get("payment_status") != "paid" and session.get("status") != "complete":
+        if session.get("payment_status") != "paid":
             return {"confirmed": False, "reason": "not_paid"}
-        user_id, plan_id = parse_reference(session.get("client_reference_id"))
-        plan_id = plan_id or (session.get("metadata") or {}).get("plan_id")
+        metadata = session.get("metadata") or {}
+        if metadata.get("app") not in (None, "pandora_astra"):
+            return {"confirmed": False, "reason": "other_app"}
+        user_id, ref_plan = parse_reference(session.get("client_reference_id"))
+        # Plano deriva do valor/moeda pagos, nunca só da referência
+        # editável pelo pagador. Divergência = não concede.
+        amount = session.get("amount_total")
+        currency = str(session.get("currency") or "").lower()
+        plan_id = None
+        for candidate, spec in PLAN_CATALOG.items():
+            if currency == "usd" and amount == spec["price_usd_cents"]:
+                plan_id = candidate
+                break
+        if plan_id is None:
+            return {"confirmed": False, "reason": "amount_mismatch"}
+        if ref_plan and ref_plan != plan_id:
+            return {"confirmed": False, "reason": "plan_mismatch"}
+        if metadata.get("plan_id") and metadata["plan_id"] != plan_id:
+            return {"confirmed": False, "reason": "plan_mismatch"}
         email = (session.get("customer_details") or {}).get("email") or session.get(
             "customer_email"
         )
@@ -622,6 +662,7 @@ async def confirm_stripe_event(settings: Settings, event: dict) -> dict:
                       "customer.subscription.deleted",
                       "invoice.paid", "invoice.payment_failed"):
         sub_id = obj.get("id") if event_type.startswith("customer.") else obj.get("subscription")
+        sub_id = _safe_provider_id(sub_id)
         if not sub_id:
             return {"confirmed": False, "reason": "no_subscription"}
         sub = await fetch_stripe_object(settings, f"/v1/subscriptions/{sub_id}")
@@ -645,7 +686,7 @@ async def confirm_stripe_event(settings: Settings, event: dict) -> dict:
 
 async def confirm_mercadopago_event(settings: Settings, payload: dict) -> dict:
     """Confirma na API MP (preapproval/pagamento); sem token, pendente."""
-    data_id = str((payload.get("data") or {}).get("id") or "")
+    data_id = _safe_provider_id((payload.get("data") or {}).get("id")) or ""
     topic = payload.get("type") or payload.get("topic") or ""
     if not data_id:
         return {"confirmed": False, "reason": "no_data_id"}

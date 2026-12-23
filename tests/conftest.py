@@ -24,9 +24,17 @@ def make_settings(tmp_path, **overrides) -> Settings:
     return Settings(**base)
 
 
+@pytest.fixture(autouse=True)
+def reset_rate_limits():
+    from app.routers import auth as auth_router
+    auth_router._auth_hits.clear()
+    auth_router._forgot_hits.clear()
+    yield
+
+
 @pytest.fixture()
 def client(tmp_path):
-    with TestClient(create_app(make_settings(tmp_path))) as c:
+    with TestClient(create_app(make_settings(tmp_path)), headers={"X-Requested-With": "PandoraAstra"}) as c:
         yield c
 
 

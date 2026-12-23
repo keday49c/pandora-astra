@@ -222,12 +222,17 @@ def test_limite_de_projetos_do_plano(owner):
     assert resp.status_code == 429
 
 
-def test_frontend_e_openapi(client):
+def test_frontend_e_openapi_desligado(client):
     index = client.get("/")
     assert index.status_code == 200
     assert "Pandora" in index.text
     assert client.get("/styles.css").status_code == 200
     assert client.get("/app.js").status_code == 200
     assert client.get("/assets/logo.svg").status_code == 200
-    spec = client.get("/openapi.json").json()
-    assert "/api/v1/chat/conversations/{conversation_id}/stream" in spec["paths"]
+    # Auditoria v0.5.1: OpenAPI/docs desligados em produção (superfície
+    # menor); rotas da API seguem respondendo normalmente.
+    assert client.get("/openapi.json").status_code == 404
+    assert client.get("/docs").status_code == 404
+    assert client.get("/manifest.webmanifest").status_code == 200
+    assert client.get("/sw.js").status_code == 200
+    assert client.get("/offline.html").status_code == 200

@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#080A10">
+<title>Pandora Astra — sem conexão</title>
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<style>
+  body{margin:0;min-height:100dvh;display:grid;place-items:center;
+    background:#080A10;color:#F4F6FC;
+    font-family:Inter,"Segoe UI",system-ui,-apple-system,sans-serif;
+    padding:24px;box-sizing:border-box;text-align:center}
+  .card{max-width:420px}
+  img{width:72px;height:72px}
+  h1{font-size:24px;margin:16px 0 8px}
+  p{color:#A1ACC2;line-height:1.6;margin:0 0 20px}
+  button{border:none;border-radius:12px;padding:12px 22px;font-size:15px;
+    font-weight:600;color:#fff;cursor:pointer;
+    background:linear-gradient(120deg,#8366FF,#5B7CFF)}
+</style>
+</head>
+<body>
+  <main class="card">
+    <img src="/assets/logo.svg" alt="">
+    <h1>Você está sem conexão</h1>
+    <p>O Pandora Astra precisa de internet para carregar seus projetos e
+       conversas — nenhum dado seu fica guardado neste aparelho.
+       Verifique a conexão e tente de novo.</p>
+    <button type="button" onclick="location.reload()">Tentar de novo</button>
+  </main>
+  <script>
+    addEventListener("online", () => location.reload());
+  </script>
+</body>
+</html>

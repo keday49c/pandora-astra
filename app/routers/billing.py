@@ -21,6 +21,7 @@ from ..deps import current_user, get_settings
 from ..services import billing as billing_service
 
 router = APIRouter(tags=["billing"])
+MAX_WEBHOOK_BYTES = 256 * 1024
 
 
 @router.get("/api/v1/billing/plans")
@@ -81,7 +82,11 @@ def billing_subscription(request: Request):
 @router.post("/api/v1/webhooks/stripe")
 async def stripe_webhook(request: Request):
     settings = get_settings(request)
+    if not settings.stripe_webhook_secret:
+        raise HTTPException(status_code=503, detail="Webhook Stripe não configurado.")
     body = await request.body()
+    if len(body) > MAX_WEBHOOK_BYTES:
+        raise HTTPException(status_code=413, detail="Payload muito grande.")
     try:
         event = json.loads(body or b"{}")
     except json.JSONDecodeError:
@@ -93,10 +98,7 @@ async def stripe_webhook(request: Request):
             request.headers.get("stripe-signature"), body,
         )
         if not signature_valid:
-            billing_service.record_event(
-                "stripe", str(event.get("id") or hashlib.sha256(body).hexdigest()),
-                str(event.get("type") or ""), event, False,
-            )
+            # Não gravar: ocuparia o event_id e descartaria o legítimo.
             raise HTTPException(status_code=400, detail="Assinatura inválida.")
     event_id = str(event.get("id") or hashlib.sha256(body).hexdigest())
     is_new, row_id = billing_service.record_event(
@@ -117,7 +119,11 @@ async def stripe_webhook(request: Request):
 @router.post("/api/v1/webhooks/mercadopago")
 async def mercadopago_webhook(request: Request):
     settings = get_settings(request)
+    if not settings.mercadopago_webhook_secret:
+        raise HTTPException(status_code=503, detail="Webhook Mercado Pago não configurado.")
     body = await request.body()
+    if len(body) > MAX_WEBHOOK_BYTES:
+        raise HTTPException(status_code=413, detail="Payload muito grande.")
     try:
         payload = json.loads(body or b"{}")
     except json.JSONDecodeError:
@@ -184,13 +190,22 @@ def set_mercadopago_webhook_secret(payload: WebhookSecretIn, request: Request):
             secret = auth[7:].strip()
     if not re.fullmatch(r"[A-Za-z0-9_\-\.]{16,256}", secret):
         raise HTTPException(status_code=422, detail="Formato de chave inválido.")
-    if settings.mercadopago_webhook_secret:
-        token = request.headers.get("x-reconcile-token", "")
-        if not (settings.billing_reconcile_token and hmac.compare_digest(
-                token, settings.billing_reconcile_token)):
+    # Sempre autenticado: token interno de reconciliação OU sessão OWNER.
+    # Nunca bootstrap aberto (auditoria C1).
+    token = request.headers.get("x-reconcile-token", "")
+    token_ok = bool(settings.billing_reconcile_token and hmac.compare_digest(
+        token, settings.billing_reconcile_token))
+    if not token_ok:
+        try:
+            user = current_user(request)
+        except HTTPException:
             raise HTTPException(
-                status_code=409,
-                detail="Chave já configurada; rotação exige token interno.")
+                status_code=401,
+                detail="Configurar a chave exige proprietário ou token interno.")
+        if user["role"] != "OWNER":
+            raise HTTPException(
+                status_code=403,
+                detail="Configurar a chave exige proprietário ou token interno.")
     env_path = Path(os.environ.get("PANDORA_ENV_FILE", ".env"))
     lines = []
     if env_path.is_file():

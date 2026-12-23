@@ -1,4 +1,4 @@
-"""Pandora Astra v0.4 — backend FastAPI + SPA estática servida pelo backend."""
+"""Pandora Astra v0.6 — backend FastAPI + SPA estática servida pelo backend."""
 from __future__ import annotations
 
 import asyncio
@@ -15,13 +15,17 @@ from fastapi.staticfiles import StaticFiles
 from . import db
 from .config import Settings, load_settings
 from .routers import (admin, artifacts, auth, billing, builder, conversations,
-                      memories, misc, profile, projects)
+                      design, executable, flow, images, media, memories, misc,
+                      music, notifications, office, profile, projects,
+                      research, studio3d)
 from .security import SESSION_COOKIE, user_for_token
 from .services import automations as automations_service
+from .services import executable as executable_service
+from .services import image_gen as image_gen_service
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = BASE_DIR / "frontend"
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -33,8 +37,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @contextlib.asynccontextmanager
     async def lifespan(_app):
         # Builder assíncrono: retoma fila e reembolsa jobs órfãos de restart.
-        with contextlib.suppress(Exception):
-            builder.resume_pending_jobs(settings)
+        for resume in (builder.resume_pending_jobs,
+                       image_gen_service.resume_pending_image_jobs,
+                       media.resume_pending_video_jobs,
+                       flow.resume_pending_flow_jobs,
+                       executable_service.resume_pending_executable_jobs):
+            with contextlib.suppress(Exception):
+                resume(settings)
         task = None
         if settings.automation_scheduler:
             async def _scheduler():
@@ -42,6 +51,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     await asyncio.sleep(60)
                     with contextlib.suppress(Exception):
                         await automations_service.run_due(settings)
+                    with contextlib.suppress(Exception):
+                        flow.run_due_flows(settings)
             task = asyncio.create_task(_scheduler())
         try:
             yield
@@ -53,15 +64,58 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         title="Pandora Astra API",
         version=VERSION,
         lifespan=lifespan,
-        description="API versionada do Pandora Astra (v0.4: Builder site/código/jogo/documento, preview isolado, automações, capacidades).",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+        description="API versionada do Pandora Astra (v0.6: Builder, imagem SDXL, vídeo/voz, design, música, 3D, pesquisa, flows, office, notificações e executáveis).",
     )
     app.state.settings = settings
 
     @app.middleware("http")
-    async def add_request_id(request: Request, call_next):
+    async def security_and_csrf(request: Request, call_next):
         request.state.request_id = uuid.uuid4().hex[:12]
+        path = request.url.path
+        # CSRF: mutação autenticada por cookie exige header customizado
+        # (impossível em form cross-site) ou Origin do mesmo host.
+        # Webhooks/reconciliação usam assinatura/token próprios.
+        if (
+            request.method in {"POST", "PUT", "PATCH", "DELETE"}
+            and path.startswith("/api/")
+            and not path.startswith("/api/v1/webhooks/")
+            and request.cookies.get(SESSION_COOKIE)
+            and not request.headers.get("x-billing-token")
+        ):
+            origin = request.headers.get("origin", "")
+            origin_host = origin.split("://", 1)[-1].split("/", 1)[0] if origin else ""
+            if (
+                (origin_host and origin_host != request.headers.get("host", ""))
+                or request.headers.get("sec-fetch-site") == "cross-site"
+            ):
+                response = JSONResponse(status_code=403, content={"error": {
+                    "code": 403, "message": "Requisição bloqueada por proteção CSRF.",
+                    "request_id": request.state.request_id}})
+                response.headers["X-Request-Id"] = request.state.request_id
+                return response
         response = await call_next(request)
         response.headers["X-Request-Id"] = request.state.request_id
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "same-origin")
+        response.headers.setdefault(
+            "Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        if request.url.scheme == "https" or request.headers.get(
+                "x-forwarded-proto") == "https":
+            response.headers.setdefault(
+                "Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+        if "text/html" in response.headers.get("content-type", "") and not path.startswith(
+                "/api/v1/projects/"):
+            response.headers.setdefault(
+                "Content-Security-Policy",
+                "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                "img-src 'self' data: blob:; media-src 'self' blob:; "
+                "connect-src 'self'; font-src 'self'; worker-src 'self'; "
+                "manifest-src 'self'; frame-ancestors 'none'; "
+                "base-uri 'self'; form-action 'self'")
         return response
 
     @app.middleware("http")
@@ -74,7 +128,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             or path.startswith("/api/v1/admin") or path.startswith("/api/v1/webhooks")
             or path in {"/", "/entrar", "/login", "/cadastro", "/recuperar-senha",
                         "/redefinir-senha", "/termos", "/privacidade", "/confirmar-email",
-                        "/styles.css", "/app.js"}
+                        "/styles.css", "/app.js", "/manifest.webmanifest",
+                        "/sw.js", "/offline.html"}
             or path.startswith("/assets/")
         )
         if not exempt:
@@ -143,7 +198,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             settings.storage_dir.mkdir(parents=True, exist_ok=True)
             usage = shutil.disk_usage(settings.storage_dir)
             checks["storage"] = usage.free > 0
-            checks["storage_free_bytes"] = usage.free
         except Exception:
             pass
         ready = checks["database"] and checks["storage"]
@@ -162,6 +216,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(billing.router)
     app.include_router(admin.router)
     app.include_router(profile.router)
+    app.include_router(images.router)
+    app.include_router(office.router)
+    app.include_router(media.router)
+    app.include_router(flow.router)
+    app.include_router(design.router)
+    app.include_router(executable.router)
+    app.include_router(music.router)
+    app.include_router(notifications.router)
+    app.include_router(research.router)
+    app.include_router(studio3d.router)
 
     if FRONTEND_DIR.is_dir():
         app.mount(
@@ -190,6 +254,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         @app.get("/styles.css", include_in_schema=False)
         def styles():
             return FileResponse(FRONTEND_DIR / "styles.css", media_type="text/css", headers=NO_STORE)
+
+        @app.get("/manifest.webmanifest", include_in_schema=False)
+        def manifest():
+            return FileResponse(
+                FRONTEND_DIR / "manifest.webmanifest",
+                media_type="application/manifest+json", headers=NO_STORE)
+
+        @app.get("/sw.js", include_in_schema=False)
+        def service_worker():
+            return FileResponse(
+                FRONTEND_DIR / "sw.js",
+                media_type="application/javascript",
+                headers={**NO_STORE, "Service-Worker-Allowed": "/"})
+
+        @app.get("/offline.html", include_in_schema=False)
+        def offline():
+            return FileResponse(FRONTEND_DIR / "offline.html",
+                                headers=NO_STORE)
 
         @app.get("/app.js", include_in_schema=False)
         def script():

@@ -1,9 +1,9 @@
 # Matriz de funcionalidades — Pandora Astra (estado real, sem inflar)
 
-Atualizado em 2026-12-23: v0.1+v0.2 **no ar** em https://astra.lamayoai.com
-(VM Azure `vm-a10-david`, `F:\PandoraAstra`, 127.0.0.1:8810 atrás do Caddy).
-Banco de produção vazio (0 usuários) — 1º cadastro = OWNER do David,
-homologação visual pendente. v0.3 Creator está **em construção** (não pronto).
+Atualizado em 2026-12-23: **v0.6.0 integrada** (todos os estúdios ligados,
+sem `coming_soon`) em https://astra.lamayoai.com (VM Azure `vm-a10-david`,
+`F:\PandoraAstra`, 127.0.0.1:8810 atrás do Caddy). Homologação visual do
+David pendente. Estado detalhado em STATUS.md/PROJECT_STATE.md.
 
 | ID | Módulo | Funcionalidade | Prioridade | Estado | Dependências | Testes |
 |----|--------|----------------|-----------|--------|--------------|--------|
@@ -27,9 +27,13 @@ homologação visual pendente. v0.3 Creator está **em construção** (não pron
 | F18 | Ops | Painel Tarefas (jobs reais) | P1 | pronto, no ar | — | sim |
 | F19 | Ops | /health/live e /health/ready | P0 | pronto, 200 de fora provado | — | sim + produção |
 | F20 | Ops | Deploy VM: tarefa `PandoraAstraDavid` (SYSTEM, AtStartup) + watchdog `run-pandora.ps1` + Caddy aditivo + DNS `astra.lamayoai.com` | P0 | pronto, provado (kill→health 200 em 15s; RestartCount sozinho não religou) | PowerShell/Caddy/DNS | produção |
-| F21 | Creator | v0.3: artefatos/checkpoints/histórico/anexos no chat/memória/modos/usage | P0 | **em construção** (não pronto, não no ar) | F07/F08 | — |
-| F22 | Builder | v0.4 Builder | P1 | planejado (após v0.3) | F21 | — |
-| F23 | Visual | Gerar imagem | P2 | em breve (desabilitado na UI) | v0.6 | — |
-| F24 | Media | Criar vídeo | P2 | em breve (desabilitado na UI) | v0.7 | — |
-| F25 | Game | Criar jogo | P2 | em breve (desabilitado na UI) | v0.5 | — |
-| F26 | Automation | Automações/agentes | P2 | em breve (desabilitado na UI) | v0.9 | — |
+| F21 | Creator | Artefatos/checkpoints/anexos/memória/modos/usage | P0 | pronto (v0.3+) | F07/F08 | sim |
+| F22 | Builder | Site/código/jogo 2D/3D/documento assíncrono + preview + ZIP | P0 | pronto | F21 | sim |
+| F23 | Visual | Gerar imagem SDXL local (fila, PNG) | P1 | ligado v0.6; available conforme modelo/torch na VM | GPU VM | sim |
+| F24 | Media | Vídeo MP4 ffmpeg + voz WAV; transcrição | P1 | vídeo/voz ligados; transcrição unavailable até whisper | ffmpeg/SAPI | sim |
+| F25 | Design/3D | Canvas/brand kit, Estúdio 3D GLTF/OBJ, música procedural | P1 | ligado v0.6 | Pillow | sim |
+| F26 | Automation | Flow/Agentes + automações agendadas | P1 | ligado v0.6 | F08 | sim |
+| F27 | Office/Pesquisa | Export DOCX/XLSX/PPTX/PDF/CSV, prompts, pesquisa documental | P1 | ligado v0.6 | — | sim |
+| F28 | Executável | Windows .exe / Android .apk / macOS .app | P1 | ligado v0.6; macOS unavailable sem Mac, APK conforme toolchain | PyInstaller/SDK | sim |
+| F29 | Produto | Notificações + PWA (manifest/SW/offline) | P1 | ligado v0.6 | — | sim |
+| F30 | Fila | Whisper, APK toolchain, multi-workspace, editor visual, command palette, IA local, extensões, quality/performance/backup, instalador | P2 | pendente com etapa (STATUS.md) | — | — |

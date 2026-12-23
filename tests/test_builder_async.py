@@ -121,7 +121,7 @@ def test_builder_ia_truncada_retenta_enxuto(tmp_path, monkeypatch):
     from tests.test_builder import _ai_client
     calls = {"n": 0}
 
-    async def fake_complete(settings, history, *, mode="balanced"):
+    async def fake_complete(settings, history, *, mode="balanced", reasoning_effort=None):
         calls["n"] += 1
         assert mode == "ultra"
         if calls["n"] == 1:

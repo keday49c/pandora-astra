@@ -33,6 +33,31 @@ _forgot_hits: dict[str, list[float]] = defaultdict(list)
 FORGOT_WINDOW_SECONDS = 3600
 FORGOT_MAX_PER_EMAIL = 3
 FORGOT_MAX_PER_IP = 10
+# Rate limit login/cadastro (janela 15 min, memória do processo).
+_auth_hits: dict[str, list[float]] = defaultdict(list)
+AUTH_WINDOW_SECONDS = 900
+LOGIN_MAX_PER_IP_EMAIL = 10
+LOGIN_MAX_PER_IP = 60
+REGISTER_MAX_PER_IP = 10
+_DUMMY_HASH = None
+
+
+def _auth_allowed(key: str, limit: int) -> bool:
+    now = time.time()
+    hits = [t for t in _auth_hits[key] if now - t < AUTH_WINDOW_SECONDS]
+    if len(_auth_hits) > 10000:
+        _auth_hits.clear()
+    _auth_hits[key] = hits
+    if len(hits) >= limit:
+        return False
+    hits.append(now)
+    return True
+
+
+def _client_ip(request: Request) -> str:
+    return request.client.host if request.client else "desconhecido"
+
+
 FORGOT_MESSAGE = (
     "Se existir uma conta com esse e-mail, enviamos um link de redefinição "
     "para ele. O link vale por 60 minutos — confira também o spam."
@@ -72,13 +97,16 @@ def _set_cookie(response: Response, request: Request, token: str) -> None:
         max_age=settings.session_ttl_hours * 3600,
         httponly=True,
         samesite="lax",
-        secure=settings.cookie_secure,
+        secure=(settings.cookie_secure or request.url.scheme == "https"
+                or request.headers.get("x-forwarded-proto") == "https"),
         path="/",
     )
 
 
 @router.post("/register", status_code=201)
 def register(payload: RegisterIn, request: Request, response: Response):
+    if not _auth_allowed(f"register:{_client_ip(request)}", REGISTER_MAX_PER_IP):
+        raise HTTPException(status_code=429, detail="Muitas tentativas. Aguarde alguns minutos.")
     email = payload.email.strip().lower()
     if not EMAIL_RE.match(email):
         raise HTTPException(status_code=422, detail="E-mail inválido.")
@@ -114,10 +142,20 @@ def register(payload: RegisterIn, request: Request, response: Response):
 
 @router.post("/login")
 def login(payload: LoginIn, request: Request, response: Response):
-    user = db.query_one(
-        "SELECT * FROM users WHERE email = ?", (payload.email.strip().lower(),)
-    )
-    if user is None or not verify_password(payload.password, user["password_hash"]):
+    email = payload.email.strip().lower()
+    if not (
+        _auth_allowed(f"login:{_client_ip(request)}:{email}", LOGIN_MAX_PER_IP_EMAIL)
+        and _auth_allowed(f"login-ip:{_client_ip(request)}", LOGIN_MAX_PER_IP)
+    ):
+        raise HTTPException(status_code=429, detail="Muitas tentativas. Aguarde alguns minutos.")
+    user = db.query_one("SELECT * FROM users WHERE email = ?", (email,))
+    if user is None:
+        global _DUMMY_HASH
+        if _DUMMY_HASH is None:
+            _DUMMY_HASH = hash_password("pandora-dummy-timing-equalizer")
+        verify_password(payload.password, _DUMMY_HASH)
+        raise HTTPException(status_code=401, detail="E-mail ou senha incorretos.")
+    if not verify_password(payload.password, user["password_hash"]):
         raise HTTPException(status_code=401, detail="E-mail ou senha incorretos.")
     if user["blocked"] and user["role"] != "OWNER":
         raise HTTPException(

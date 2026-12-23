@@ -10,6 +10,7 @@ import os
 import shutil
 from datetime import datetime, timezone
 
+import html as _html
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
@@ -513,10 +514,11 @@ def _notify_support(settings, msg: dict) -> None:
              f"Nome: {msg['contact_name'] or '-'}\nContato: {msg['contact_email']}\n"
              f"Assunto: {msg['subject']}\n\n{msg['message']}\n\n"
              "Responder pelo Painel Admin > Reclamações e Sugestões.")
+    esc = _html.escape
     html = "<div style=\"font-family:Arial,sans-serif;max-width:640px;margin:auto\">" \
-           f"<h2>Pandora Astra — {msg['protocol']}</h2>" \
-           f"<p><strong>Tipo:</strong> {msg['kind']}<br><strong>Contato:</strong> {msg['contact_email']}</p>" \
-           f"<p><strong>{msg['subject']}</strong></p><p>{msg['message']}</p></div>"
+           f"<h2>Pandora Astra — {esc(msg['protocol'])}</h2>" \
+           f"<p><strong>Tipo:</strong> {esc(msg['kind'])}<br><strong>Contato:</strong> {esc(msg['contact_email'])}</p>" \
+           f"<p><strong>{esc(msg['subject'])}</strong></p><p>{esc(msg['message'])}</p></div>"
     try:
         send_email(settings, SUPPORT_EMAIL, subject, plain, html)
         status = "sent"
@@ -601,8 +603,8 @@ def patch_support_message(message_id: int, payload: SupportPatch, request: Reque
                     f"{payload.admin_reply.strip()}\n\nProtocolo {msg['protocol']} · "
                     "Suporte: usaesuporte@gmail.com",
                     f"<div style=\"font-family:Arial,sans-serif\"><h2>Pandora Astra</h2>"
-                    f"<p>{payload.admin_reply.strip()}</p>"
-                    f"<p>Protocolo {msg['protocol']}</p></div>")
+                    f"<p>{_html.escape(payload.admin_reply.strip())}</p>"
+                    f"<p>Protocolo {_html.escape(msg['protocol'])}</p></div>")
                 db.execute("UPDATE support_messages SET email_notification_status='reply_sent'"
                            " WHERE id=?", (message_id,))
             except (EmailNotConfigured, EmailError):

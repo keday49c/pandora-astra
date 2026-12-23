@@ -28,3 +28,18 @@
 - **Porta padrão:** 8123, bind `127.0.0.1` (exposição pública via proxy/DNS é
   etapa posterior do coordenador; domínio `astra.lamayoai.com` confirmado
   pelo dono em 2026-12-23).
+
+## 2026-12-23 — Integração v0.6.0 (sem "em breve")
+
+- **Builder interno xhigh:** o Builder usa o teto de saída do modo Ultra
+  (16.384 tokens, que inclui os reasoning tokens) com
+  `reasoning.effort=xhigh` via parâmetro próprio de `complete_chat`/
+  `build_payload`. Motivo: effort `max` gastava o teto raciocinando e
+  truncava o JSON de arquivos. Modos do chat intactos (Ultra = `max`).
+- **Capabilities honestas:** `/api/v1/capabilities` só usa
+  `available`/`unavailable` com motivo e etapa da fila; nada de
+  `coming_soon`. Indisponível de verdade (macOS sem Mac, transcrição sem
+  whisper, imagem sem modelo/torch) declara o motivo exato.
+- **Estúdios visíveis:** painel único no frontend chamando as APIs reais
+  (imagem/vídeo/voz/design/música/3D/pesquisa/flow/prompts/Office),
+  sino de notificações e seletor de executável na tela do projeto.

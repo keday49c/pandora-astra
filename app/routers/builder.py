@@ -3,8 +3,9 @@
 Fluxo de programação ponta a ponta: descrever → gerar projeto com
 arquivos reais → editor (rotas de projects) → preview isolado (CSP
 sandbox, origem opaca) → editar por prompt (checkpoint antes) ou
-manualmente (versões) → baixar ZIP. Executável e imagem: honestamente
-"em breve" (501/503 com motivo), sem botão fictício.
+manualmente (versões) → baixar ZIP. Imagem (routers/images.py) e
+executável (routers/executable.py) têm rotas próprias reais; aqui só
+fica /capabilities com o estado real de cada capacidade.
 """
 from __future__ import annotations
 
@@ -23,10 +24,16 @@ from ..deps import current_user, get_settings, workspace_of
 from ..security import now_iso
 from ..services import automations as automations_service
 from ..services import builder as builder_service
+from ..services import design as design_service
+from ..services import executable as executable_service
+from ..services import image_gen as image_gen_service
 from ..services import jobs as jobs_service
+from ..services import media as media_service
+from ..services import research as research_service
 from ..services.quotas import (
     QuotaExceeded,
     check_daily_kind_quota,
+    reserve_daily_kind,
     check_project_quota,
     check_storage_quota,
     daily_ai_limit,
@@ -38,20 +45,6 @@ from .projects import _create_checkpoint, _own_project, _project_dict
 
 router = APIRouter(prefix="/api/v1", tags=["builder"])
 
-IMAGE_UNAVAILABLE_REASON = (
-    "Geração de imagem ainda não está ativa: não há deployment de imagem "
-    "configurado no Azure desta plataforma nem modelo local provado na "
-    "GPU da VM. Para ativar: implantar um modelo de imagem no Azure "
-    "(AZURE_IMAGE_DEPLOYMENT) ou instalar/provar um modelo local na A10, "
-    "gerar uma imagem real de prova e só então ligar o atalho."
-)
-EXECUTABLE_UNAVAILABLE_REASON = (
-    "Build de executável (.exe/APK/.app) ainda não está ativo: é a etapa "
-    "de builds do plano. Hoje o projeto gerado roda no preview e baixa "
-    "em ZIP com os arquivos reais."
-)
-
-
 class GenerateIn(BaseModel):
     kind: str = Field(default="site", max_length=20)  # site|code|game|game3d|document
     prompt: str = Field(min_length=3, max_length=4000)
@@ -62,10 +55,6 @@ class GenerateIn(BaseModel):
 
 class EditIn(BaseModel):
     prompt: str = Field(min_length=3, max_length=4000)
-
-
-class ImageIn(BaseModel):
-    prompt: str = Field(min_length=1, max_length=2000)
 
 
 class AutomationIn(BaseModel):
@@ -331,8 +320,9 @@ async def builder_generate(payload: GenerateIn, request: Request):
         raise HTTPException(
             status_code=422,
             detail=f"kind inválido. Use: {', '.join(builder_service.KINDS)}.")
-    _quota_429(lambda: check_daily_kind_quota(
-        settings, user, "builder_generation", "gerações do Builder"))
+    _quota_429(lambda: reserve_daily_kind(
+        settings, user, workspace_of(user), "builder_generation",
+        "gerações do Builder", {"kind": kind, "reserved": True}))
     project_id = None
     if payload.project_id is not None:
         _, project = _own_project(request, payload.project_id)
@@ -354,9 +344,7 @@ async def builder_generate(payload: GenerateIn, request: Request):
         user["id"], workspace_of(user), "builder_generate",
         status="queued", detail=f"{kind}: {payload.prompt[:80]}",
         payload=job_payload, project_id=project_id)
-    # Reserva de cota: falha posterior reembolsa (builder_generation_refund).
-    record_usage(user["id"], workspace_of(user), "builder_generation", 1,
-                 {"kind": kind, "job_id": job_id, "reserved": True})
+    # Cota já reservada atomicamente acima; falha reembolsa.
     _spawn(_run_generate, settings, job_id, job_payload)
     row = db.query_one("SELECT * FROM jobs WHERE id = ?", (job_id,))
     return _job_response(row)
@@ -367,8 +355,9 @@ async def builder_edit(project_id: int, payload: EditIn, request: Request):
     """Enfileira edição por prompt (checkpoint ANTES, na hora)."""
     user, project = _own_project(request, project_id)
     settings = get_settings(request)
-    _quota_429(lambda: check_daily_kind_quota(
-        settings, user, "builder_generation", "gerações do Builder"))
+    _quota_429(lambda: reserve_daily_kind(
+        settings, user, workspace_of(user), "builder_generation",
+        "gerações do Builder", {"kind": "edit", "reserved": True}))
     if not builder_service.current_text_files(project_id):
         raise HTTPException(
             status_code=422,
@@ -386,8 +375,6 @@ async def builder_edit(project_id: int, payload: EditIn, request: Request):
         user["id"], workspace_of(user), "builder_edit",
         status="queued", detail=f"Projeto {project_id}: {payload.prompt[:80]}",
         payload=job_payload, project_id=project_id)
-    record_usage(user["id"], workspace_of(user), "builder_generation", 1,
-                 {"kind": "edit", "job_id": job_id, "reserved": True})
     _spawn(_run_edit, settings, job_id, job_payload)
     row = db.query_one("SELECT * FROM jobs WHERE id = ?", (job_id,))
     return _job_response(row)
@@ -452,7 +439,12 @@ async def stream_builder_job(job_id: int, request: Request):
 _PREVIEW_HEADERS = {
     # sandbox sem allow-same-origin = origem opaca: o código gerado roda,
     # mas não lê cookies/localStorage nem chama a API como o usuário.
-    "Content-Security-Policy": "sandbox allow-scripts allow-modals",
+    "Content-Security-Policy": (
+        "sandbox allow-scripts; default-src 'self' data: blob:; "
+        "script-src 'unsafe-inline' 'self' https://cdn.jsdelivr.net; "
+        "style-src 'unsafe-inline' 'self'; img-src 'self' data: blob:; "
+        "media-src 'self' data: blob:; connect-src 'none'; "
+        "form-action 'none'; base-uri 'none'"),
     "X-Content-Type-Options": "nosniff",
     "Cache-Control": "no-store",
 }
@@ -502,18 +494,6 @@ def project_preview(project_id: int, request: Request, path: str = ""):
                     headers=dict(_PREVIEW_HEADERS))
 
 
-@router.post("/builder/projects/{project_id}/build-executable")
-def build_executable(project_id: int, request: Request):
-    _own_project(request, project_id)
-    raise HTTPException(status_code=501, detail=EXECUTABLE_UNAVAILABLE_REASON)
-
-
-@router.post("/images/generate")
-def generate_image(payload: ImageIn, request: Request):
-    current_user(request)
-    raise HTTPException(status_code=503, detail=IMAGE_UNAVAILABLE_REASON)
-
-
 # ---------------------------------------------------------------------------
 # Capacidades (o frontend liga/desliga atalhos por esta rota)
 # ---------------------------------------------------------------------------
@@ -531,6 +511,14 @@ def capabilities(request: Request):
         "estruturado rotulado até a IA ser configurada."
     )
     limit = daily_ai_limit(settings, user)
+    image_state = image_gen_service.availability(settings)
+    _q = db.query_one(
+        "SELECT COUNT(*) AS n FROM jobs WHERE kind = ?"
+        " AND status IN ('queued', 'running')", (image_gen_service.KIND,))
+    image_queue = int(_q["n"]) if _q else 0
+    platforms = executable_service.toolchain_status()
+    media_caps = media_service.capabilities()
+    web = research_service.web_status()
     caps = [
         {"id": "chat", "name": "Conversar", "status":
             "available" if ai_on else "unavailable",
@@ -574,21 +562,103 @@ def capabilities(request: Request):
                         "manual ou agendado (daily/weekly), com run e "
                         "resultado persistidos.",
          "reason": None},
-        {"id": "image", "name": "Gerar imagem", "status": "coming_soon",
+        {"id": "image", "name": "Gerar imagem",
+         "status": "available" if image_state["available"] else "unavailable",
          "endpoint": "/api/v1/images/generate", "method": "POST",
-         "description": "Geração de imagem por IA.",
-         "reason": IMAGE_UNAVAILABLE_REASON},
+         "description": "Imagem PNG real gerada localmente (SDXL na GPU "
+                        "da VM), com fila e progresso.",
+         "reason": image_state["reason"],
+         "queue": {"waiting_or_running": image_queue, "concurrency": 1},
+         "stage": ("fila GPU (1 por vez); acompanhe pelo polling do job"
+                   if image_state["available"] else
+                   "aguardando modelo SDXL/python torch na VM")},
         {"id": "executable_build", "name": "Gerar executável",
-         "status": "coming_soon",
+         "status": ("available" if any(
+             v.get("available") for v in platforms.values())
+             else "unavailable"),
          "endpoint": "/api/v1/builder/projects/{id}/build-executable",
          "method": "POST",
-         "description": "Build .exe/APK/.app do projeto.",
-         "reason": EXECUTABLE_UNAVAILABLE_REASON},
-        {"id": "video", "name": "Criar vídeo", "status": "coming_soon",
-         "endpoint": None, "method": None,
-         "description": "Geração de vídeo por IA.",
-         "reason": "Etapa futura do plano; sem provedor de vídeo "
-                   "configurado/provado."},
+         "description": "Build real do projeto: Windows .exe "
+                        "(PyInstaller), Android .apk conforme toolchain; "
+                        "macOS .app indisponível sem Mac.",
+         "reason": None if any(v.get("available")
+                               for v in platforms.values()) else
+                   "; ".join(f"{k}: {v.get('reason')}"
+                             for k, v in platforms.items()
+                             if not v.get("available")),
+         "platforms": platforms,
+         "stage": "build assíncrono com progresso e download do arquivo"},
+        {"id": "video", "name": "Criar vídeo",
+         "status": "available" if media_caps["video"]["available"]
+                   else "unavailable",
+         "endpoint": "/api/v1/media/video", "method": "POST",
+         "description": "Vídeo MP4 real montado com ffmpeg a partir de "
+                        "slides/legendas (e narração opcional).",
+         "reason": media_caps["video"]["reason"],
+         "stage": "job assíncrono com progresso e download do MP4"},
+        {"id": "voice", "name": "Voz (texto para fala)",
+         "status": "available" if media_caps["tts"]["available"]
+                   else "unavailable",
+         "endpoint": "/api/v1/media/tts", "method": "POST",
+         "description": "Texto vira áudio WAV real (voz do servidor).",
+         "reason": media_caps["tts"]["reason"],
+         "provider": media_caps["tts"]["provider"]},
+        {"id": "transcribe", "name": "Transcrever áudio",
+         "status": "available" if media_caps["transcribe"]["available"]
+                   else "unavailable",
+         "endpoint": "/api/v1/media/transcribe", "method": "POST",
+         "description": "Áudio enviado vira texto.",
+         "reason": media_caps["transcribe"]["reason"],
+         "stage": ("provedor local ativo" if
+                   media_caps["transcribe"]["available"] else
+                   "fila: instalar/provar whisper local na VM; até lá a "
+                   "rota responde 503 honesto sem cobrar cota")},
+        {"id": "design", "name": "Canvas / Design", "status": "available",
+         "endpoint": "/api/v1/design/designs", "method": "POST",
+         "description": "Editor visual de designs e brand kits, com "
+                        "exportação PNG/SVG/PDF.",
+         "reason": None if design_service._pillow() is not None else
+                   "PNG/JPG/WEBP indisponíveis sem Pillow no servidor; "
+                   "SVG/PDF seguem reais.",
+         "editor_url": "/assets/canvas-editor.html"},
+        {"id": "music", "name": "Música", "status": "available",
+         "endpoint": "/api/v1/music/generate", "method": "POST",
+         "description": "Composição procedural gerada por código em "
+                        "WAV (não é IA generativa).",
+         "reason": None},
+        {"id": "studio3d", "name": "Estúdio 3D", "status": "available",
+         "endpoint": "/api/v1/studio3d/scenes", "method": "POST",
+         "description": "Cenas 3D editáveis com exportação GLTF/OBJ.",
+         "reason": None, "editor_url": "/assets/estudio-3d.html"},
+        {"id": "research", "name": "Pesquisa", "status": "available",
+         "endpoint": "/api/v1/research/report", "method": "POST",
+         "description": "Pesquisa documental nos seus projetos, "
+                        "artefatos e memórias, com relatório e fontes.",
+         "reason": None if web["configured"] else web["message"],
+         "web": web},
+        {"id": "flow", "name": "Flow / Agentes", "status": "available",
+         "endpoint": "/api/v1/flows", "method": "POST",
+         "description": "Fluxos multi-etapa (IA, documento, condição, "
+                        "espera, automação) manuais ou agendados.",
+         "reason": None if ai_on else
+                   "Nós de IA indisponíveis sem IA configurada; nós de "
+                   "documento/condição/espera funcionam."},
+        {"id": "office", "name": "Exportar Office", "status": "available",
+         "endpoint": "/api/v1/office/export", "method": "POST",
+         "description": "Exportar artefato/projeto/documento para DOCX, "
+                        "XLSX, PPTX, PDF ou CSV.",
+         "reason": None},
+        {"id": "prompt_library", "name": "Biblioteca de prompts",
+         "status": "available", "endpoint": "/api/v1/office/prompts",
+         "method": "GET",
+         "description": "Prompts salvos, categorias, favoritos e uso.",
+         "reason": None},
+        {"id": "notifications", "name": "Notificações",
+         "status": "available", "endpoint": "/api/v1/notifications",
+         "method": "GET",
+         "description": "Avisos de jobs, assinatura e sistema, com "
+                        "contador de não lidas e preferências.",
+         "reason": None},
     ]
     return {
         "ai": {

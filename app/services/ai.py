@@ -31,44 +31,57 @@ class ProviderError(Exception):
     pass
 
 
-# Modos de resposta (v0.3). Mapeiam SOMENTE para parâmetros reais da
-# Responses API já usados/suportados por este adaptador: max_output_tokens
-# e instrução de estilo no system prompt. Nenhum parâmetro inventado
-# (reasoning effort não é enviado: não era usado pelo adaptador atual).
+# Modos de resposta. Mesmo modelo (deployment configurado); o que muda
+# de verdade por modo são três parâmetros reais da Responses API:
+# reasoning.effort, max_output_tokens e a instrução de estilo.
+#
+# Reasoning effort PROVADO no deployment gpt-6.3-astra em 2026-12-23
+# (chamadas reais na VM Azure, identidade gerenciada): aceitos
+# low/medium/high/xhigh/max (HTTP 200, effort ecoado na resposta);
+# "minimal" é recusado (HTTP 400 unsupported_value); sem enviar, o
+# modelo usa "medium" (ecoado). Por isso economy/flash usam "low"
+# (o menor aceito) e ultra usa "max" (o maior aceito).
+# Atenção: max_output_tokens inclui os reasoning tokens.
 MODES: dict[str, dict] = {
     "flash": {
         "name": "Flash",
-        "description": "Resposta rápida e breve.",
+        "description": "Rápida e breve: esforço de raciocínio baixo (low), saída até 1.024 tokens.",
+        "reasoning_effort": "low",
         "max_output_tokens": 1024,
         "style": "Responda de forma breve, direta e objetiva.",
     },
     "economy": {
         "name": "Economy",
-        "description": "Menor consumo: resposta concisa, sem rodeios.",
+        "description": "Menor consumo: esforço baixo (low), saída até 768 tokens, resposta concisa.",
+        "reasoning_effort": "low",
         "max_output_tokens": 768,
         "style": "Responda com o mínimo de texto necessário, sem rodeios nem repetições.",
     },
     "balanced": {
         "name": "Balanced",
-        "description": "Equilíbrio entre qualidade e velocidade (padrão).",
+        "description": "Equilíbrio entre qualidade e velocidade (padrão): esforço médio (medium), saída até 4.096 tokens.",
+        "reasoning_effort": "medium",
         "max_output_tokens": 4096,
         "style": "Responda de forma clara e completa, sem excesso.",
     },
     "pro": {
         "name": "Pro",
-        "description": "Resposta detalhada e bem estruturada.",
+        "description": "Detalhada e bem estruturada: esforço alto (high), saída até 8.192 tokens.",
+        "reasoning_effort": "high",
         "max_output_tokens": 8192,
         "style": "Responda com profundidade, estrutura e exemplos quando ajudarem.",
     },
     "ultra": {
         "name": "Ultra",
-        "description": "Resposta exaustiva, sem limite prático de saída.",
+        "description": "Exaustiva: esforço máximo (max), saída até 16.384 tokens. Mais lenta e mais cara.",
+        "reasoning_effort": "max",
         "max_output_tokens": 16384,
         "style": "Responda de forma exaustiva e rigorosa, cobrindo casos de borda.",
     },
     "auto": {
         "name": "Auto",
-        "description": "Sem teto de saída definido; o modelo decide o tamanho.",
+        "description": "O modelo decide: sem esforço nem teto de saída definidos (padrão do modelo).",
+        "reasoning_effort": None,
         "max_output_tokens": None,
         "style": "Ajuste o tamanho e a profundidade da resposta ao pedido.",
     },
@@ -94,9 +107,13 @@ IDENTITY_PROMPT = (
     "Pandora Astra, plataforma do David, modelo GPT-6.3 Astra via "
     "Microsoft Azure. "
     "Responda no idioma do usuário. Seja honesta sobre capacidades: a "
-    "plataforma cria projetos, sites, programas web, jogos 2D, documentos "
-    "e automações pelo Builder; geração de imagem e executáveis ainda "
-    "estão em breve — não finja que já existem."
+    "plataforma cria projetos, sites, programas web, jogos 2D e 3D, "
+    "documentos e automações pelo Builder, e também gera imagem (SDXL "
+    "local), vídeo MP4, voz WAV, música procedural, designs, cenas 3D, "
+    "pesquisa documental, fluxos e executável Windows do projeto. Se "
+    "alguma capacidade estiver indisponível no servidor (ex.: macOS "
+    ".app sem Mac, transcrição sem whisper), diga o motivo real em vez "
+    "de fingir que funciona."
 )
 
 
@@ -155,10 +172,14 @@ def _extract_usage(event: dict) -> dict | None:
     usage = (event.get("response") or {}).get("usage") or event.get("usage")
     if not isinstance(usage, dict):
         return None
+    details = usage.get("output_tokens_details") or {}
     result = {
         "input_tokens": usage.get("input_tokens"),
         "output_tokens": usage.get("output_tokens"),
         "total_tokens": usage.get("total_tokens"),
+        # Tokens de raciocínio reais (dentro de output_tokens); None se
+        # o provedor não informou. É a prova de custo do effort por modo.
+        "reasoning_tokens": details.get("reasoning_tokens"),
     }
     if all(v is None for v in result.values()):
         return None
@@ -166,7 +187,8 @@ def _extract_usage(event: dict) -> dict | None:
 
 
 def build_payload(settings: Settings, history: list[dict], *,
-                  mode: str = DEFAULT_MODE) -> dict:
+                  mode: str = DEFAULT_MODE,
+                  reasoning_effort: str | None = None) -> dict:
     """Payload da Responses API; garante o system prompt de identidade.
 
     Se o chamador já montou um system prompt (services/context.py, que
@@ -183,14 +205,26 @@ def build_payload(settings: Settings, history: list[dict], *,
         "input": messages,
         "stream": True,
     }
-    max_tokens = MODES[normalize_mode(mode)]["max_output_tokens"]
-    if max_tokens is not None:
-        payload["max_output_tokens"] = max_tokens
+    spec = MODES[normalize_mode(mode)]
+    if spec["max_output_tokens"] is not None:
+        payload["max_output_tokens"] = spec["max_output_tokens"]
+    # reasoning.effort real por modo; auto (None) não envia e o modelo
+    # decide (padrão provado: medium). Valores aceitos pelo deployment:
+    # low/medium/high/xhigh/max — nunca "minimal" (HTTP 400).
+    # Override interno (Builder): teto de saída do modo, effort próprio.
+    # Decisão 2026-12-23: Builder usa xhigh (não max) — o teto de
+    # max_output_tokens inclui os reasoning tokens e o JSON de arquivos
+    # precisa caber; modos do chat seguem intactos (ultra = max).
+    effort = reasoning_effort or spec["reasoning_effort"]
+    if effort is not None:
+        payload["reasoning"] = {"effort": effort}
     return payload
 
 
 async def complete_chat(settings: Settings, history: list[dict], *,
-                        mode: str = DEFAULT_MODE) -> tuple[str, dict | None]:
+                        mode: str = DEFAULT_MODE,
+                        reasoning_effort: str | None = None
+                        ) -> tuple[str, dict | None]:
     """Resposta completa (sem streaming) reusando o mesmo adaptador.
 
     Retorna (texto, usage real ou None). Levanta ProviderNotConfigured /
@@ -203,6 +237,7 @@ async def complete_chat(settings: Settings, history: list[dict], *,
         usage_box["usage"] = usage
 
     async for delta in stream_chat(settings, history, mode=mode,
+                                   reasoning_effort=reasoning_effort,
                                    on_usage=_on_usage):
         parts.append(delta)
     return "".join(parts), usage_box["usage"]
@@ -213,6 +248,7 @@ async def stream_chat(
     history: list[dict],
     *,
     mode: str = DEFAULT_MODE,
+    reasoning_effort: str | None = None,
     on_usage=None,
 ) -> AsyncIterator[str]:
     """Gera fragmentos de texto da resposta (deltas) via Responses API.
@@ -222,7 +258,8 @@ async def stream_chat(
     informou usage. Nunca inventa números.
     """
     ensure_configured(settings)
-    payload = build_payload(settings, history, mode=mode)
+    payload = build_payload(settings, history, mode=mode,
+                            reasoning_effort=reasoning_effort)
     usage: dict | None = None
     async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=15.0)) as client:
         headers = await _auth_headers(settings, client)

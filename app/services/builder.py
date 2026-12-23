@@ -170,9 +170,12 @@ async def _generate_with_ai(settings: Settings, kind: str, prompt: str,
             "devolva TODOS os arquivos atualizados (não só os alterados). "
             f"Arquivos atuais:\n{listing}"
         )
-    # Ultra (16k tokens de saída): "pro" (8k) truncava o JSON de apps
-    # maiores e caía no template. Se ainda truncar, uma segunda tentativa
-    # pedindo arquivos mais enxutos antes de desistir para o fallback.
+    # Teto ultra (16k tokens de saída, inclui reasoning): "pro" (8k)
+    # truncava o JSON de apps maiores e caía no template. Effort xhigh
+    # (decisão 2026-12-23): max gastava o teto raciocinando e truncava o
+    # JSON; xhigh mantém qualidade com espaço p/ os arquivos. Modos do
+    # chat intactos (ultra do chat segue effort max). Se truncar, uma
+    # segunda tentativa pedindo arquivos mais enxutos antes do fallback.
     last_exc: Exception | None = None
     for attempt in range(2):
         extra = ""
@@ -184,7 +187,7 @@ async def _generate_with_ai(settings: Settings, kind: str, prompt: str,
             settings,
             [{"role": "system", "content": system},
              {"role": "user", "content": user_content + extra}],
-            mode="ultra",
+            mode="ultra", reasoning_effort="xhigh",
         )
         try:
             data = _parse_ai_json(text)

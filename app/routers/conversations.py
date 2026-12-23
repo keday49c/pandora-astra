@@ -22,10 +22,19 @@ from ..services import context as context_service
 from ..services import jobs as jobs_service
 from ..services.quotas import (
     QuotaExceeded,
-    check_ai_quota,
+    check_mode_allowed,
     check_storage_quota,
     record_usage,
+    reserve_ai_quota,
 )
+
+ATTACHMENT_CONTENT_TYPES = {
+    ".txt": "text/plain", ".md": "text/markdown", ".json": "application/json",
+    ".csv": "text/csv", ".log": "text/plain", ".png": "image/png",
+    ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
+    ".webp": "image/webp", ".mp3": "audio/mpeg", ".wav": "audio/wav",
+    ".ogg": "audio/ogg", ".m4a": "audio/mp4", ".pdf": "application/pdf",
+}
 
 router = APIRouter(prefix="/api/v1", tags=["conversations"])
 
@@ -260,7 +269,8 @@ async def upload_attachment(conversation_id: int, request: Request,
         "  size_bytes, storage_path, extracted_text, extracted_truncated, created_at)"
         " VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?)",
         (conversation_id, workspace_of(user), user["id"], filename,
-         file.content_type or "application/octet-stream", len(data),
+         ATTACHMENT_CONTENT_TYPES.get(extension, "application/octet-stream"),
+         len(data),
          extracted_text, truncated, now),
     )
     relative = f"attachments/{conversation_id}/{attachment_id}_{safe_name}"
@@ -302,8 +312,13 @@ def download_attachment(conversation_id: int, attachment_id: int, request: Reque
     target = get_settings(request).storage_dir / row["storage_path"]
     if not target.is_file():
         raise HTTPException(status_code=410, detail="Anexo não está mais no storage.")
+    ext = Path(row["filename"]).suffix.lower()
     return FileResponse(
-        target, media_type=row["content_type"], filename=row["filename"]
+        target,
+        media_type=ATTACHMENT_CONTENT_TYPES.get(ext, "application/octet-stream"),
+        filename=row["filename"],
+        headers={"X-Content-Type-Options": "nosniff",
+                 "Content-Security-Policy": "sandbox"},
     )
 
 
@@ -356,7 +371,10 @@ async def chat_stream(conversation_id: int, payload: MessageIn, request: Request
     workspace_id = workspace_of(user)
     mode = _mode_or_422(payload.mode, conv["mode"])
     try:
-        check_ai_quota(settings, user)
+        check_mode_allowed(user, mode)
+        reserve_ai_quota(settings, user, workspace_id,
+                         {"conversation_id": conversation_id,
+                          "deployment": settings.azure_deployment, "mode": mode})
     except QuotaExceeded as exc:
         raise HTTPException(status_code=429, detail=exc.message) from exc
 
@@ -384,6 +402,8 @@ async def chat_stream(conversation_id: int, payload: MessageIn, request: Request
     try:
         ai_service.ensure_configured(settings)
     except ai_service.ProviderNotConfigured as exc:
+        record_usage(user["id"], workspace_id, "ai_message_refund", -1,
+                     {"conversation_id": conversation_id})
         jobs_service.finish_job(job_id, "failed", "IA não configurada")
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
@@ -402,13 +422,20 @@ async def chat_stream(conversation_id: int, payload: MessageIn, request: Request
             "role": "user",
             "content": f"{history[-1]['content']}\n\n{attachment_context}",
         }
+    # Janela de histórico: últimas 40 mensagens e teto de caracteres,
+    # para custo previsível (a conversa completa fica salva no banco).
+    window: list[dict] = []
+    total_chars = 0
+    for item in reversed(history[-40:]):
+        total_chars += len(item["content"])
+        if window and total_chars > 60000:
+            break
+        window.append(item)
+    history = list(reversed(window))
     history.insert(0, {
         "role": "system",
         "content": context_service.build_system_prompt(user["id"], mode),
     })
-    record_usage(user["id"], workspace_id, "ai_message", 1,
-                 {"conversation_id": conversation_id,
-                  "deployment": settings.azure_deployment, "mode": mode})
 
     async def event_stream():
         yield _sse("response.started",

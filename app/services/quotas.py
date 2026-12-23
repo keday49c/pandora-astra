@@ -5,7 +5,10 @@ Sem travas globais: o limite é sempre o do plano do usuário.
 from __future__ import annotations
 
 import json
+import threading
 from datetime import datetime, timezone
+
+_QUOTA_LOCK = threading.RLock()
 
 from .. import db
 from ..config import Settings
@@ -83,8 +86,13 @@ def storage_used_bytes(user_id: int) -> int:
         "   FROM artifacts WHERE owner_id = ?)"
         " + (SELECT COALESCE(SUM(size_bytes), 0) FROM project_checkpoints"
         "   WHERE owner_id = ?)"
+        " + (SELECT COALESCE(SUM(v.size_bytes), 0) FROM file_versions v"
+        "   JOIN projects p ON p.id = v.project_id WHERE p.owner_id = ?)"
+        " + (SELECT COALESCE(SUM(LENGTH(CAST(COALESCE(v.content, '') AS BLOB))), 0)"
+        "   FROM artifact_versions v JOIN artifacts a ON a.id = v.artifact_id"
+        "   WHERE a.owner_id = ?)"
         " AS total",
-        (user_id, user_id, user_id, user_id),
+        (user_id, user_id, user_id, user_id, user_id, user_id),
     )
     return int(row["total"])
 
@@ -155,3 +163,36 @@ def check_daily_kind_quota(settings: Settings, user, kind: str,
             f"Cota diária de {label} atingida ({limit}/dia no seu plano). "
             "Ela renova à meia-noite (UTC)."
         )
+
+
+# Modos caros por plano (custo de IA): Free/Starter até Balanced,
+# Creator até Pro, demais todos. OWNER mantém acesso administrativo.
+MODE_RANK = {"economy": 0, "flash": 1, "balanced": 2, "pro": 3, "ultra": 4, "auto": 4}
+PLAN_MODE_MAX = {"free": 2, "starter": 2, "creator": 3, "pro": 4,
+                 "ultra": 4, "business": 4}
+
+
+def check_mode_allowed(user, mode: str) -> None:
+    if user["role"] == "OWNER":
+        return
+    if MODE_RANK.get(mode, 2) > PLAN_MODE_MAX.get(user["plan_id"], 2):
+        raise QuotaExceeded(
+            f"O modo {mode} não está incluído no seu plano atual. "
+            "Faça upgrade para liberar modos avançados.")
+
+
+def reserve_ai_quota(settings: Settings, user, workspace_id: int,
+                     metadata: dict | None = None) -> None:
+    """Confere e reserva 1 mensagem atomicamente (sem corrida)."""
+    with _QUOTA_LOCK:
+        check_ai_quota(settings, user)
+        record_usage(user["id"], workspace_id, "ai_message", 1, metadata or {})
+
+
+def reserve_daily_kind(settings: Settings, user, workspace_id: int,
+                       kind: str, label: str,
+                       metadata: dict | None = None) -> None:
+    """Confere e reserva 1 unidade do kind atomicamente."""
+    with _QUOTA_LOCK:
+        check_daily_kind_quota(settings, user, kind, label)
+        record_usage(user["id"], workspace_id, kind, 1, metadata or {})
