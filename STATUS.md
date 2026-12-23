@@ -162,3 +162,36 @@ Atualizado em 2026-12-23. **No ar em https://astra.lamayoai.com** (HTTPS válido
   ~R$0,23-0,25/img exigiriam gasto novo). Botão segue "em breve" até
   David mandar ativar a via local. Cron de prova executou com sucesso:
   0 assinaturas no app e 0 nos preços Astra no Stripe, nada aplicado.
+
+## Atualização 2026-12-23 ~16:40 -03 — MP BRL real + Free + webhook produção (v0.4.3)
+
+- Mercado Pago aplicação própria "Pandora Astra" (ID público
+  7320665855057893): 5 planos de assinatura BRL ativos criados via API
+  (Starter R$19,90 22accff9e91a46b29d2ddb645455594e, Creator R$49,90
+  a1fe1190e87a46c4a2473ef910e01c53, Pro R$99,90
+  cbe1e9d8d703468f9bc1400c864d7e38, Ultra R$199,90
+  c67b7dbcec324f72a1170cbda73bc8f7, Business R$499,90
+  db419220908d46a2806ee20ebb553665; back_url /planos). Checkout BRL =
+  init_point público, SEM token na VM (Access Token só no cofre Muse,
+  conector custom.mercadopago-pandora-astra). Cron de reconciliação
+  15 min estendido para MP via conector (só os 5 planos Astra;
+  authorized libera, cancelled/paused rebaixa, pending não libera).
+- Plano FREE R$0 (ordem do David): cadastro novo nasce Free, cota de
+  teste 5 mensagens IA/dia, 1 projeto, 20 MB. Cotas pagas: Starter
+  20/3/100MB, Creator 100/15/1GB, Pro 300/50/5GB, Ultra 1000/200/25GB,
+  Business 3000/1000/100GB. REGRA: só libera quando pagar — plano pago
+  só após confirmação por API (MP/Stripe); clique/checkout/webhook sem
+  confirmação não libera nada. Migração: todos os usuários sem
+  assinatura paga confirmada foram para Free (OWNER id 1 = Free,
+  papel administrativo mantido), 0 assinaturas, projetos intactos.
+- Webhook MP só produção: chave secreta entregue do cofre
+  (custom.mercadopago-pandora-astra-webhook) ao endpoint admin do app e
+  gravada no .env da VM sem passar pelo chat/log; validação de
+  assinatura ativa e persistente após restart (só porta 8810);
+  assinatura inválida = 400 provado. Webhook é dica: entitlement só
+  após confirmação API/reconciliação.
+- Deploy v0.4.3 com backup pre-v043-20261223-164019, hash conferido,
+  health externo 0.4.3, /planos 200, billing plans MP configurado,
+  checkout Creator BRL 200 com init_point correto, página MP de
+  assinatura abre, reconciliação MP executou com 0 assinaturas Astra,
+  Shezeni/Gaia 200, nenhuma cobrança.
