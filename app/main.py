@@ -14,13 +14,14 @@ from fastapi.staticfiles import StaticFiles
 
 from . import db
 from .config import Settings, load_settings
-from .routers import (artifacts, auth, billing, builder, conversations,
+from .routers import (admin, artifacts, auth, billing, builder, conversations,
                       memories, misc, projects)
+from .security import SESSION_COOKIE, user_for_token
 from .services import automations as automations_service
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = BASE_DIR / "frontend"
-VERSION = "0.4.1"
+VERSION = "0.5.0"
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -62,6 +63,38 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response = await call_next(request)
         response.headers["X-Request-Id"] = request.state.request_id
         return response
+
+    @app.middleware("http")
+    async def maintenance_mode(request: Request, call_next):
+        # Manutenção honesta: bloqueia uso comum, preserva health, páginas
+        # legais/auth, webhooks e acesso do OWNER (que desliga no painel).
+        path = request.url.path
+        exempt = (
+            path.startswith("/health") or path.startswith("/api/v1/auth")
+            or path.startswith("/api/v1/admin") or path.startswith("/api/v1/webhooks")
+            or path in {"/", "/entrar", "/login", "/cadastro", "/recuperar-senha",
+                        "/redefinir-senha", "/termos", "/privacidade",
+                        "/styles.css", "/app.js"}
+            or path.startswith("/assets/")
+        )
+        if not exempt:
+            try:
+                import json as _json
+                row = db.query_one(
+                    "SELECT value FROM app_state WHERE key='maintenance_mode'")
+                data = _json.loads(row["value"]) if row else {}
+            except Exception:
+                data = {}
+            if data.get("enabled"):
+                user = user_for_token(request.cookies.get(SESSION_COOKIE))
+                if not user or user["role"] != "OWNER":
+                    return JSONResponse(status_code=503, content={"error": {
+                        "code": 503,
+                        "message": data.get("message") or "Estamos em manutenção programada. Voltamos em breve.",
+                        "maintenance": True,
+                        "support_email": "usaesuporte@gmail.com",
+                    }})
+        return await call_next(request)
 
     @app.exception_handler(HTTPException)
     async def http_error(request: Request, exc: HTTPException):
@@ -127,6 +160,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(misc.router)
     app.include_router(builder.router)
     app.include_router(billing.router)
+    app.include_router(admin.router)
 
     if FRONTEND_DIR.is_dir():
         app.mount(
@@ -143,6 +177,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         @app.get("/cadastro", include_in_schema=False)
         @app.get("/recuperar-senha", include_in_schema=False)
         @app.get("/redefinir-senha", include_in_schema=False)
+        @app.get("/planos", include_in_schema=False)
+        @app.get("/termos", include_in_schema=False)
+        @app.get("/privacidade", include_in_schema=False)
+        @app.get("/admin", include_in_schema=False)
         def index():
             return FileResponse(FRONTEND_DIR / "index.html", headers=NO_STORE)
 
