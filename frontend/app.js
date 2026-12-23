@@ -356,7 +356,7 @@ function navigate(view, params = {}) {
     usage: renderUsage, plans: renderPlans, settings: renderSettings, admin: renderAdmin, profile: renderProfile,
     studios: renderStudios, notifications: renderNotifications,
   };
-  (renderers[view] || renderHome)().catch((err) => {
+  return (renderers[view] || renderHome)().catch((err) => {
     toast(err.message);
     if ($("#content .skeleton-wrap")) {
       $("#content").innerHTML = stateBoxHtml("error",
@@ -385,11 +385,11 @@ async function newConversation(firstMessage) {
     method: "POST",
     body: JSON.stringify({ title: "Nova conversa", mode: state.chatMode }),
   });
-  navigate("chat", { conversationId: conversation.id });
-  if (firstMessage) {
-    // Aguarda a tela do chat montar e envia a primeira mensagem.
-    setTimeout(() => sendChatMessage(firstMessage), 60);
-  }
+  // Aguarda a tela do chat montar de verdade (renderChat busca a conversa
+  // na API e leva >60ms): enviar antes fazia sendChatMessage cair no
+  // vazio (#messages inexistente) e a 1ª mensagem sumia sem erro.
+  await navigate("chat", { conversationId: conversation.id });
+  if (firstMessage) await sendChatMessage(firstMessage);
 }
 
 /* ---------- Modal genérico ---------- */
@@ -673,6 +673,19 @@ async function renderHome() {
         <button class="shortcut" id="sc-project" type="button">Criar projeto</button>
         <button class="shortcut" id="sc-artifacts" type="button">Artefatos</button>
       </div>
+      ${localStorage.getItem("pandora_onboarding_done") ? "" : `
+      <section class="panel-box" id="onboarding" aria-label="Primeiros passos">
+        <h3>Primeiros passos</h3>
+        <ol class="muted small">
+          <li>Descreva uma ideia no campo acima ou escolha um serviço.</li>
+          <li>Veja o resultado no preview e baixe o ZIP/arquivo.</li>
+          <li>Explore os Estúdios (imagem, vídeo, voz, 3D, Flow) e o
+            atalho Ctrl+K.</li>
+          <li>Confira seu plano e cotas em Planos; o Free é de teste e
+            o plano pago só libera após o pagamento confirmado.</li>
+        </ol>
+        <button class="btn" id="onboarding-done" type="button">Entendi, ocultar</button>
+      </section>`}
       <section class="services" aria-label="Serviços">
         <button class="service-card service-code" type="button" data-service="code">
           <span class="service-icon" aria-hidden="true">&lt;/&gt;</span>
@@ -790,10 +803,14 @@ async function renderHome() {
   };
   $("#home-send").addEventListener("click", send);
   $("#home-composer").addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
   });
   bindModeSelect("home-mode");
   loadModels();
+  $("#onboarding-done")?.addEventListener("click", () => {
+    localStorage.setItem("pandora_onboarding_done", "1");
+    $("#onboarding")?.remove();
+  });
   $("#sc-artifacts").addEventListener("click", () => navigate("artifacts"));
   $("#sc-chat").addEventListener("click", () => newConversation());
   $("#sc-project").addEventListener("click", () => newProjectModal());
@@ -1082,7 +1099,7 @@ async function renderChat() {
   };
   $("#chat-send").addEventListener("click", submit);
   $("#chat-input").addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); }
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); }
   });
   $("#attach-input").addEventListener("change", async (e) => {
     const files = [...e.target.files];
@@ -1243,7 +1260,8 @@ function paintChatBadges(mode, model) {
 
 async function sendChatMessage(text) {
   const box = $("#messages");
-  if (!box) return;
+  if (!box || state.chatSending) return;
+  state.chatSending = true;
   const sentAttachments = state.unsentAttachments;
   state.unsentAttachments = [];
   box.querySelector(".empty")?.remove();
@@ -1254,6 +1272,16 @@ async function sendChatMessage(text) {
   scrollMessages();
   const sendBtn = $("#chat-send");
   if (sendBtn) sendBtn.disabled = true;
+  // Feedback imediato: bolha "Pensando…" antes do fetch, para a 1ª
+  // mensagem nunca parecer morta enquanto o modelo raciocina (TTFT).
+  const bubble = document.createElement("div");
+  bubble.className = "msg assistant";
+  bubble.innerHTML = `<div class="msg-role">Pandora Astra</div><div class="msg-body stream-text" aria-live="polite">Pensando…</div><div class="msg-meta"></div>`;
+  box.appendChild(bubble);
+  scrollMessages();
+  const textEl = bubble.querySelector(".stream-text");
+  const metaEl = bubble.querySelector(".msg-meta");
+  let gotDelta = false;
   try {
     // Rota real existente de envio (streaming SSE); o modo vai no corpo.
     // Os anexos já estão ligados à conversa pelo POST de anexos.
@@ -1270,15 +1298,10 @@ async function sendChatMessage(text) {
         message = data?.error?.message ||
           (typeof data?.detail === "string" ? data.detail : null) || message;
       } catch { /* ok */ }
+      bubble.remove();
       toast(message);
       return;
     }
-    const bubble = document.createElement("div");
-    bubble.className = "msg assistant";
-    bubble.innerHTML = `<div class="msg-role">Pandora Astra</div><div class="msg-body stream-text" aria-live="polite"></div><div class="msg-meta"></div>`;
-    box.appendChild(bubble);
-    const textEl = bubble.querySelector(".stream-text");
-    const metaEl = bubble.querySelector(".msg-meta");
     const reader = resp.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
@@ -1305,6 +1328,7 @@ async function sendChatMessage(text) {
           metaEl.textContent = parts.join(" · ");
         }
         if (raw.includes("event: response.delta")) {
+          if (!gotDelta) { gotDelta = true; textEl.textContent = ""; }
           textEl.textContent += data.delta;
           scrollMessages(false);
         } else if (raw.includes("event: response.failed")) {
@@ -1318,8 +1342,10 @@ async function sendChatMessage(text) {
       textEl.innerHTML = formatMsgContent(textEl.textContent);
     }
   } catch (err) {
+    bubble.remove();
     toast("Falha de conexão ao enviar: " + err.message);
   } finally {
+    state.chatSending = false;
     if (sendBtn) sendBtn.disabled = false;
     scrollMessages();
     loadAttachments(); // atualiza "a enviar" -> consumido
@@ -3312,6 +3338,11 @@ async function renderStudios() {
           <input id="lai-model" maxlength="200" placeholder="llama3.1"></label>
         <button class="btn btn-primary" id="lai-create" type="button">Cadastrar endpoint</button>
         <div id="lai-list" class="studio-result"></div>
+        <label class="field">Conversar com o endpoint ativo
+          <textarea id="lai-chat-text" rows="2" maxlength="4000"
+            placeholder="Pergunte algo ao seu modelo local…"></textarea></label>
+        <button class="btn" id="lai-chat" type="button">Enviar ao modelo local</button>
+        <div id="lai-chat-result" class="studio-result"></div>
       </section>
 
       <section class="panel-box" id="studio-extensions">
@@ -3319,6 +3350,11 @@ async function renderStudios() {
         <p class="muted small">Extensões declarativas com permissões
           aprovadas por você (sem código arbitrário no servidor).</p>
         <button class="btn" id="ext-example" type="button">Ver manifesto de exemplo</button>
+        <button class="btn btn-primary" id="ext-install-example" type="button">Instalar exemplo</button>
+        <label class="field">Manifesto JSON (instalar extensão sua)
+          <textarea id="ext-manifest" rows="4" maxlength="20000"
+            placeholder='{"id":"minha.ext","name":"Minha extensão","version":"1.0.0","permissions":[],"contributes":{"prompt_templates":[],"tools":[]}}'></textarea></label>
+        <button class="btn" id="ext-install" type="button">Instalar do manifesto</button>
         <div id="ext-list" class="studio-result"></div>
       </section>
 
@@ -3344,6 +3380,15 @@ async function renderStudios() {
         <p class="muted small">Avaliação de qualidade dos seus projetos e,
           para o OWNER, performance/observabilidade do servidor.</p>
         <button class="btn btn-primary" id="quality-checks" type="button">Ver verificações de qualidade</button>
+        <label class="field">Projeto para avaliar
+          <select id="quality-project"></select></label>
+        <div class="row-actions" style="flex-wrap:wrap">
+          <button class="btn" id="quality-evaluate" type="button">Avaliar projeto</button>
+          <button class="btn" id="quality-improve" type="button">Plano de melhoria automática</button>
+          <button class="btn" id="quality-perf" type="button">Performance (OWNER)</button>
+          <button class="btn" id="quality-alerts" type="button">Alertas (OWNER)</button>
+          <button class="btn" id="backup-status" type="button">Backup (OWNER)</button>
+        </div>
         <div id="quality-result" class="studio-result"></div>
       </section>
     </div>`;
@@ -3620,6 +3665,7 @@ async function renderStudios() {
               <span class="muted small">${esc(ep.base_url)} · ${esc(ep.default_model || "")}</span>
             </span>
             <button class="btn btn-sm" data-lai-test="${ep.id}" type="button">Testar</button>
+            <button class="btn btn-sm" data-lai-use="${ep.id}" type="button">Usar no chat</button>
             </div>`).join("")}</div>`
         : `<p class="muted small">Nenhum endpoint local cadastrado.</p>`;
       document.querySelectorAll("[data-lai-test]").forEach((b) =>
@@ -3634,6 +3680,29 @@ async function renderStudios() {
     } catch (err) { $("#lai-list").textContent = err.message; }
   };
   loadLocalAi();
+  let laiActiveId = null;
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest?.("[data-lai-use]");
+    if (b) { laiActiveId = +b.dataset.laiUse; toast("Endpoint selecionado para o chat local."); }
+  });
+  $("#lai-chat").addEventListener("click", (e) => busy(e.target, async () => {
+    const text = $("#lai-chat-text").value.trim();
+    if (!text) throw new Error("Escreva a mensagem para o modelo local.");
+    let endpointId = laiActiveId;
+    if (!endpointId) {
+      const data = await api(`${API}/local-ai`);
+      const list = data.endpoints || data.items || [];
+      if (!list.length) throw new Error("Cadastre um endpoint local primeiro.");
+      endpointId = (list.find((x) => x.is_default) || list[0]).id;
+    }
+    const r = await api(`${API}/local-ai/endpoints/${endpointId}/chat`, {
+      method: "POST",
+      body: JSON.stringify({ messages: [{ role: "user", content: text }] }),
+    });
+    const reply = r.reply || r.content || r.message ||
+      r.choices?.[0]?.message?.content || JSON.stringify(r);
+    $("#lai-chat-result").innerHTML = `<pre class="studio-pre">${esc(String(reply).slice(0, 4000))}</pre>`;
+  }));
   $("#lai-create").addEventListener("click", (e) => busy(e.target, async () => {
     await api(`${API}/local-ai/endpoints`, {
       method: "POST",
@@ -3657,15 +3726,55 @@ async function renderStudios() {
             <div class="row-item"><span class="grow">
               <strong>${esc(x.name || x.id)}</strong>
               <span class="badge">${x.enabled ? "ativa" : "desativada"}</span>
-            </span></div>`).join("")}</div>`
+            </span>
+            <button class="btn btn-sm" data-ext-toggle="${x.id}" data-enabled="${x.enabled ? 1 : 0}" type="button">${x.enabled ? "Desativar" : "Ativar"}</button>
+            <button class="btn btn-sm" data-ext-remove="${x.id}" type="button">Remover</button>
+            </div>`).join("")}</div>`
         : `<p class="muted small">Nenhuma extensão instalada.</p>`;
+      document.querySelectorAll("[data-ext-toggle]").forEach((b) =>
+        b.addEventListener("click", async () => {
+          await api(`${API}/extensions/${b.dataset.extToggle}`, {
+            method: "PATCH",
+            body: JSON.stringify({ enabled: b.dataset.enabled !== "1" }),
+          });
+          loadExtensions();
+        }));
+      document.querySelectorAll("[data-ext-remove]").forEach((b) =>
+        b.addEventListener("click", async () => {
+          await api(`${API}/extensions/${b.dataset.extRemove}`,
+            { method: "DELETE" });
+          toast("Extensão removida.");
+          loadExtensions();
+        }));
     } catch (err) { $("#ext-list").textContent = err.message; }
   };
   loadExtensions();
+  const installExtension = async (manifest) => {
+    await api(`${API}/extensions`, {
+      method: "POST",
+      body: JSON.stringify({
+        manifest,
+        granted_permissions: manifest.permissions || [],
+      }),
+    });
+    toast("Extensão instalada.");
+    loadExtensions();
+  };
   $("#ext-example").addEventListener("click", (e) => busy(e.target, async () => {
     const data = await api(`${API}/extensions/example`);
-    $("#ext-list").innerHTML =
-      `<pre class="studio-pre">${esc(JSON.stringify(data.manifest, null, 2))}</pre>`;
+    $("#ext-manifest").value = JSON.stringify(data.manifest, null, 2);
+    toast("Manifesto de exemplo carregado no campo abaixo.");
+  }));
+  $("#ext-install-example").addEventListener("click", (e) =>
+    busy(e.target, async () => {
+      const data = await api(`${API}/extensions/example`);
+      await installExtension(data.manifest);
+    }));
+  $("#ext-install").addEventListener("click", (e) => busy(e.target, async () => {
+    let manifest;
+    try { manifest = JSON.parse($("#ext-manifest").value); }
+    catch { throw new Error("Manifesto JSON inválido."); }
+    await installExtension(manifest);
   }));
 
   const loadMfa = async () => {
@@ -3727,6 +3836,76 @@ ${esc(data.otpauth_uri || "")}</pre>
       : `<pre class="studio-pre">${esc(JSON.stringify(data, null, 2).slice(0, 3000))}</pre>`;
   }));
 
+  const loadQualityProjects = async () => {
+    try {
+      const data = await api(`${API}/projects`);
+      const list = data.projects || [];
+      $("#quality-project").innerHTML = list.length
+        ? list.map((pr) =>
+            `<option value="${pr.id}">${esc(pr.name)}</option>`).join("")
+        : `<option value="">Nenhum projeto ainda</option>`;
+    } catch (err) { $("#quality-result").textContent = err.message; }
+  };
+  loadQualityProjects();
+  const qualityProjectId = () => {
+    const id = +($("#quality-project").value || 0);
+    if (!id) throw new Error("Crie um projeto primeiro para avaliar.");
+    return id;
+  };
+  $("#quality-evaluate").addEventListener("click", (e) =>
+    busy(e.target, async () => {
+      const data = await api(
+        `${API}/quality/projects/${qualityProjectId()}/evaluate`,
+        { method: "POST", body: JSON.stringify({}) });
+      const r = data.report || {};
+      $("#quality-result").innerHTML =
+        `<p><strong>Nota ${esc(String(r.score ?? "-"))}</strong> · ${esc(r.overall_status || "")}</p>` +
+        (r.checks || []).map((c) =>
+          `<p class="muted small">${esc(c.title || c.id)}: ${esc(c.status)} — ${esc(c.message || "")}</p>`).join("");
+    }));
+  $("#quality-improve").addEventListener("click", (e) =>
+    busy(e.target, async () => {
+      const data = await api(
+        `${API}/quality/projects/${qualityProjectId()}/improvement-plan`,
+        { method: "POST", body: JSON.stringify({}) });
+      const plan = data.improvement_plan || {};
+      $("#quality-result").innerHTML =
+        `<p>Nota atual <strong>${esc(String(plan.current_score ?? "-"))}</strong>` +
+        ` → projetada <strong>${esc(String(plan.projected_score_if_all_fixed ?? "-"))}</strong> corrigindo tudo.</p>` +
+        ((plan.actions || []).length
+          ? plan.actions.map((a) =>
+              `<p class="muted small">${a.order}. [${esc(a.priority)}] ${esc(a.action)} (+${esc(String(a.gain_score))} pts)</p>`).join("")
+          : `<p class="muted small">Nenhuma ação pendente: projeto aprovado nas verificações.</p>`);
+    }));
+  $("#quality-perf").addEventListener("click", (e) =>
+    busy(e.target, async () => {
+      const data = await api(`${API}/quality/performance/run`, {
+        method: "POST",
+        body: JSON.stringify({ iterations: 10, warmup: 2 }),
+      });
+      $("#quality-result").innerHTML =
+        `<pre class="studio-pre">${esc(JSON.stringify(data.report?.endpoints || data.report || data, null, 2).slice(0, 3000))}</pre>`;
+    }));
+  $("#quality-alerts").addEventListener("click", (e) =>
+    busy(e.target, async () => {
+      const data = await api(`${API}/admin/observability/alerts`);
+      const a = data.alerts || {};
+      $("#quality-result").innerHTML = a.healthy
+        ? `<p>Sem alertas ativos (${esc(String(a.requests_total ?? 0))} requisições medidas).</p>`
+        : (a.alerts || []).map((x) =>
+            `<p class="muted small">[${esc(x.severity)}] ${esc(x.message)}</p>`).join("");
+    }));
+  $("#backup-status").addEventListener("click", (e) =>
+    busy(e.target, async () => {
+      const data = await api(`${API}/admin/backup/status`);
+      $("#quality-result").innerHTML =
+        `<p>Chave configurada: <strong>${data.key_configured ? "sim" : "não"}</strong> · ` +
+        `Destino fora da VM: <strong>${data.destination_configured ? esc(data.destination_kind || "sim") : "não configurado"}</strong></p>` +
+        ((data.recent_backups || []).map((b) =>
+          `<p class="muted small">${esc(b.name)} · ${esc(String(b.size_bytes))} bytes · ${esc(b.modified_at)}</p>`).join("") ||
+          `<p class="muted small">Nenhum backup listado no destino.</p>`);
+    }));
+
   if (state.studioSection) {
     document.getElementById(state.studioSection)
       ?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -3749,9 +3928,21 @@ async function renderNotifications() {
   $("#content").innerHTML = stateBoxHtml("loading", "Carregando notificações…");
   const data = await api(`${API}/notifications`);
   const items = data.notifications || [];
+  let prefs = { jobs: true, subscription: true, system: true };
+  try {
+    prefs = (await api(`${API}/notifications/preferences`)).preferences || prefs;
+  } catch { /* mantém padrão */ }
   $("#content").innerHTML = `
     <div class="page-head"><h2>Notificações</h2><span class="spacer"></span>
       <button class="btn" id="notif-read-all" type="button">Marcar todas como lidas</button></div>
+    <section class="panel-box" aria-label="Preferências de notificação">
+      <h3>Receber avisos de</h3>
+      ${[["jobs", "Tarefas concluídas/falhas"],
+         ["subscription", "Assinatura e pagamentos"],
+         ["system", "Sistema"]].map(([key, label]) => `
+        <label class="field"><input type="checkbox" data-notif-pref="${key}"
+          ${prefs[key] ? "checked" : ""}> ${label}</label>`).join("")}
+    </section>
     ${items.length ? `<div class="list">${items.map((n) => `
       <div class="row-item">
         <span class="grow">
@@ -3766,6 +3957,14 @@ async function renderNotifications() {
         </span>
       </div>`).join("")}</div>`
       : `<div class="empty">Nenhuma notificação por aqui.</div>`}`;
+  document.querySelectorAll("[data-notif-pref]").forEach((box) =>
+    box.addEventListener("change", async () => {
+      await api(`${API}/notifications/preferences`, {
+        method: "PUT",
+        body: JSON.stringify({ [box.dataset.notifPref]: box.checked }),
+      });
+      toast("Preferência de notificação salva.");
+    }));
   $("#notif-read-all").addEventListener("click", async () => {
     await api(`${API}/notifications/read-all`, { method: "POST" });
     refreshNotifBadge();

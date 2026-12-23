@@ -39,6 +39,7 @@ from pathlib import Path
 
 from .. import db
 from ..config import Settings
+from . import governor
 from . import jobs as jobs_service
 from .quotas import record_usage
 
@@ -903,7 +904,8 @@ def run_build_job(settings: Settings, job_id: int, payload: dict,
 def spawn_build(settings: Settings, job_id: int, payload: dict,
                 builder_override=None) -> None:
     def _target():
-        with _build_semaphore:
+        with _build_semaphore, governor.slot(
+                "media", settings.data_dir, timeout=300):
             run_build_job(settings, job_id, payload,
                           builder_override=builder_override)
     threading.Thread(target=_target, daemon=True,

@@ -27,8 +27,7 @@ from ..deps import current_user, get_settings, workspace_of
 from ..security import now_iso
 from ..services import flow as flow_service
 from ..services import jobs as jobs_service
-from ..services.quotas import (QuotaExceeded, check_daily_kind_quota,
-                               record_usage)
+from ..services.quotas import QuotaExceeded, record_usage, reserve_daily_kind
 
 router = APIRouter(prefix="/api/v1/flows", tags=["flows"])
 
@@ -186,18 +185,18 @@ def _enqueue_run(settings, user, flow_row, input_text: str,
                  trigger: str) -> int:
     workspace_id = workspace_of(user)
     try:
-        check_daily_kind_quota(settings, user, "flow_run", "fluxos")
-    except QuotaExceeded as exc:
-        raise HTTPException(status_code=429, detail=exc.message) from exc
-    try:
         definition = flow_service.validate_definition(
             json.loads(flow_row["content"] or "{}"))
     except (flow_service.FlowError, ValueError) as exc:
         raise HTTPException(
             status_code=422,
             detail=f"Definição do fluxo inválida: {exc}") from exc
-    record_usage(user["id"], workspace_id, "flow_run", 1,
-                 {"flow_id": flow_row["id"], "trigger": trigger})
+    try:
+        reserve_daily_kind(settings, user, workspace_id, "flow_run",
+                           "fluxos", {"flow_id": flow_row["id"],
+                                      "trigger": trigger})
+    except QuotaExceeded as exc:
+        raise HTTPException(status_code=429, detail=exc.message) from exc
     payload = {"user_id": user["id"], "workspace_id": workspace_id,
                "flow_id": flow_row["id"], "flow_name": flow_row["name"],
                "definition": definition, "input": input_text,

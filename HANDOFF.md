@@ -1,6 +1,6 @@
 # Handoff — Pandora Astra
 
-## Estado em 2026-12-23: v0.6.0 integrada (deploy serializado na VM)
+## Estado em 2026-12-23: v0.6.1 no código (deploy serializado na VM é frente separada)
 
 - Produção: https://astra.lamayoai.com, VM Azure `vm-a10-david`,
   `F:\PandoraAstra`, `127.0.0.1:8810` atrás do Caddy; tarefa
@@ -24,7 +24,7 @@
 ## Próximos passos
 
 1. David homologar visualmente (Estúdios, projeto/executável, sino).
-2. Fila em STATUS.md: whisper, toolchain APK, multi-workspace, editor
-   visual, command palette, IA local, extensões, quality/performance/
-   backup de produto, instalador, CNPJ nos termos, MFA OWNER, 1ª
+2. Fila em STATUS.md: whisper na VM, toolchain APK, editor visual de
+   flows, marketplace público, alertas externos, instalador, CNPJ nos
+   termos, ativação MFA pelo David, destino externo do backup, 1ª
    transação real controlada.

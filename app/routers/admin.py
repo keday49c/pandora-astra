@@ -59,7 +59,7 @@ def maintenance() -> dict:
     except Exception:
         data = {}
     return {"enabled": bool(data.get("enabled")),
-            "message": data.get("message") or "Estamos em manutenção programada. Voltamos em breve.",
+            "message": data.get("message") or "Estamos em manutenção programada.",
             "updated_at": data.get("updated_at")}
 
 
@@ -94,6 +94,38 @@ def _token_summary() -> dict:
             "total_tokens": total, "total_tokens_today": today,
             "responses_with_usage": responses,
             "cost_note": "Preço oficial do GPT-6.3 Astra ainda não publicado; tokens são reais, custo monetário não é estimado."}
+
+
+@router.get("/backup/status")
+def backup_status(request: Request):
+    """Estado do backup criptografado (OWNER): configurado ou não e
+    último arquivo no destino local, sem expor chave nem caminho
+    completo. Restore é CLI testado (services/backup.py)."""
+    owner(request)
+    dest = os.environ.get("PANDORA_BACKUP_DIR", "").strip()
+    files = []
+    if dest:
+        from pathlib import Path as _Path
+        folder = _Path(dest)
+        if folder.is_dir():
+            entries = sorted(
+                (p for p in folder.iterdir() if p.is_file()),
+                key=lambda p: p.stat().st_mtime, reverse=True)
+            files = [{
+                "name": p.name, "size_bytes": p.stat().st_size,
+                "modified_at": datetime.fromtimestamp(
+                    p.stat().st_mtime, tz=timezone.utc).isoformat(),
+            } for p in entries[:5]]
+    return {
+        "key_configured": bool(os.environ.get("PANDORA_BACKUP_KEY")),
+        "destination_configured": bool(
+            dest or os.environ.get("PANDORA_BACKUP_S3_BUCKET")),
+        "destination_kind": ("s3" if os.environ.get(
+            "PANDORA_BACKUP_S3_BUCKET") else "dir" if dest else None),
+        "recent_backups": files,
+        "restore": "CLI: python -m app.services.backup restore "
+                   "(restore testado em ambiente isolado)",
+    }
 
 
 @router.get("/overview")
@@ -462,7 +494,7 @@ class MaintenancePatch(BaseModel):
 def patch_maintenance(payload: MaintenancePatch, request: Request):
     admin = owner(request)
     data = {"enabled": payload.enabled,
-            "message": payload.message.strip() or "Estamos em manutenção programada. Voltamos em breve.",
+            "message": payload.message.strip() or "Estamos em manutenção programada.",
             "updated_at": now_iso()}
     db.execute(
         "INSERT INTO app_state (key,value) VALUES ('maintenance_mode',?)"

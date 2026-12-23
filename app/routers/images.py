@@ -29,7 +29,8 @@ from .. import db
 from ..deps import current_user, get_settings, workspace_of
 from ..services import image_gen
 from ..services import jobs as jobs_service
-from ..services.quotas import QuotaExceeded, record_usage, used_today_kind
+from ..services.quotas import (QuotaExceeded, record_usage,
+                               reserve_daily_kind, used_today_kind)
 
 router = APIRouter(prefix="/api/v1/images", tags=["images"])
 
@@ -124,9 +125,12 @@ def generate_image(payload: ImageGenerateIn, request: Request):
     state = image_gen.availability(settings)
     if not state["available"]:
         raise HTTPException(status_code=503, detail=state["reason"])
-    _quota_429(lambda: image_gen.check_image_quota(settings, user))
     _quota_429(lambda: image_gen.check_image_storage(
         settings, user, image_gen._ESTIMATED_PNG_BYTES))
+    _quota_429(lambda: reserve_daily_kind(
+        settings, user, workspace_of(user), image_gen.KIND, "imagens",
+        {"reserved": True, "width": width, "height": height},
+        limit=image_gen.image_daily_limit(settings, user)))
 
     seed = payload.seed if payload.seed is not None else image_gen.new_seed()
     job_payload = {
@@ -140,10 +144,8 @@ def generate_image(payload: ImageGenerateIn, request: Request):
         user["id"], workspace_of(user), image_gen.KIND,
         status="queued", detail=f"imagem: {prompt[:80]}",
         payload=job_payload)
-    # Reserva de cota: falha posterior reembolsa (image_generation_refund).
-    record_usage(user["id"], workspace_of(user), image_gen.KIND, 1,
-                 {"job_id": job_id, "reserved": True, "seed": seed,
-                  "width": width, "height": height})
+    # Cota já reservada atomicamente acima; falha reembolsa
+    # (image_generation_refund).
     image_gen.spawn_image_job(settings, job_id, job_payload)
     row = db.query_one("SELECT * FROM jobs WHERE id = ?", (job_id,))
     return _job_response(row)

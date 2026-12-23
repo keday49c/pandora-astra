@@ -41,7 +41,7 @@ import httpx
 from .. import db
 from ..security import now_iso
 
-APP_VERSION = "0.6.0"  # manter igual a app.main.VERSION na integração
+APP_VERSION = "0.6.1"  # manter igual a app.main.VERSION na integração
 
 PERMISSIONS = {
     "prompts.use": "Usar os modelos de prompt declarados pela extensão.",

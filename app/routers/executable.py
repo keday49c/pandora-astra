@@ -35,9 +35,9 @@ from ..services import executable as executable_service
 from ..services import jobs as jobs_service
 from ..services.quotas import (
     QuotaExceeded,
-    check_daily_kind_quota,
     check_storage_quota,
     record_usage,
+    reserve_daily_kind,
     used_today_kind,
 )
 from .projects import _own_project
@@ -128,11 +128,13 @@ def build_executable(project_id: int, payload: BuildIn, request: Request):
     except executable_service.BuildError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    _quota_429(lambda: check_daily_kind_quota(
-        settings, user, executable_service.USAGE_KIND,
-        "builds de executável"))
     _quota_429(lambda: check_storage_quota(
         user, executable_service.ESTIMATED_OUTPUT_BYTES[platform_name]))
+    _quota_429(lambda: reserve_daily_kind(
+        settings, user, workspace_of(user),
+        executable_service.USAGE_KIND, "builds de executável",
+        {"platform": platform_name, "project_id": project_id,
+         "reserved": True}))
 
     job_payload = {
         "user_id": user["id"], "workspace_id": workspace_of(user),
@@ -144,10 +146,6 @@ def build_executable(project_id: int, payload: BuildIn, request: Request):
         status="queued",
         detail=f"{platform_name}: {app_name}",
         payload=job_payload, project_id=project_id)
-    record_usage(user["id"], workspace_of(user),
-                 executable_service.USAGE_KIND, 1,
-                 {"platform": platform_name, "project_id": project_id,
-                  "job_id": job_id, "reserved": True})
     executable_service.spawn_build(
         settings, job_id, job_payload, builder_override=BUILDER_OVERRIDE)
     row = db.query_one("SELECT * FROM jobs WHERE id = ?", (job_id,))

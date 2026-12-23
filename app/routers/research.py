@@ -13,8 +13,8 @@ from .. import db
 from ..deps import current_user, get_settings, workspace_of
 from ..security import now_iso
 from ..services import research as research_service
-from ..services.quotas import (QuotaExceeded, check_daily_kind_quota,
-                               check_storage_quota, record_usage,
+from ..services.quotas import (QuotaExceeded, check_storage_quota,
+                               record_usage, reserve_daily_kind,
                                used_today_kind, daily_ai_limit)
 
 router = APIRouter(prefix="/api/v1/research", tags=["research"])
@@ -43,11 +43,10 @@ class ReportIn(BaseModel):
 def _charge(request: Request, user, action: str) -> None:
     settings = get_settings(request)
     try:
-        check_daily_kind_quota(settings, user, "research", "pesquisas")
+        reserve_daily_kind(settings, user, workspace_of(user), "research",
+                           "pesquisas", {"action": action})
     except QuotaExceeded as exc:
         raise HTTPException(status_code=429, detail=exc.message) from exc
-    record_usage(user["id"], workspace_of(user), "research", 1,
-                 {"action": action})
 
 
 def _sources(raw: list[str] | None) -> tuple[str, ...]:

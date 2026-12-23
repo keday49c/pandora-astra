@@ -154,13 +154,18 @@ def used_today_kind(user_id: int, kind: str) -> int:
 
 
 def check_daily_kind_quota(settings: Settings, user, kind: str,
-                           label: str) -> None:
+                           label: str, *, limit: int | None = None,
+                           multiplier: int = 1) -> None:
     """Cota diária por plano para gerações/automações (mesmo teto diário do
-    plano; ledger separado por kind). Backend-enforced, 429 no chamador."""
-    limit = daily_ai_limit(settings, user)
-    if used_today_kind(user["id"], kind) >= limit:
+    plano; ledger separado por kind). Backend-enforced, 429 no chamador.
+
+    ``limit`` fixa um teto próprio do serviço (ex.: imagens na GPU);
+    ``multiplier`` escala o teto do plano (ex.: exportações baratas)."""
+    effective = limit if limit is not None else (
+        daily_ai_limit(settings, user) * max(1, multiplier))
+    if used_today_kind(user["id"], kind) >= effective:
         raise QuotaExceeded(
-            f"Cota diária de {label} atingida ({limit}/dia no seu plano). "
+            f"Cota diária de {label} atingida ({effective}/dia no seu plano). "
             "Ela renova à meia-noite (UTC)."
         )
 
@@ -191,8 +196,14 @@ def reserve_ai_quota(settings: Settings, user, workspace_id: int,
 
 def reserve_daily_kind(settings: Settings, user, workspace_id: int,
                        kind: str, label: str,
-                       metadata: dict | None = None) -> None:
-    """Confere e reserva 1 unidade do kind atomicamente."""
+                       metadata: dict | None = None, *,
+                       limit: int | None = None,
+                       multiplier: int = 1) -> None:
+    """Confere e reserva 1 unidade do kind atomicamente (sem corrida).
+
+    Todos os serviços cobrados por cota usam esta reserva — nunca
+    check + record separados, que duas requisições simultâneas furam."""
     with _QUOTA_LOCK:
-        check_daily_kind_quota(settings, user, kind, label)
+        check_daily_kind_quota(settings, user, kind, label,
+                               limit=limit, multiplier=multiplier)
         record_usage(user["id"], workspace_id, kind, 1, metadata or {})

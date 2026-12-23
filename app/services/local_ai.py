@@ -361,8 +361,11 @@ def set_transport_for_tests(transport: httpx.BaseTransport | None) -> None:
 
 
 def _client(timeout: float) -> httpx.Client:
+    # trust_env=False: proxy do ambiente quebraria a política local-only
+    # (e um proxy malformado derrubava a chamada com InvalidURL).
     return httpx.Client(timeout=httpx.Timeout(timeout, connect=CONNECT_TIMEOUT),
-                        follow_redirects=False, transport=_transport)
+                        follow_redirects=False, transport=_transport,
+                        trust_env=False)
 
 
 def _headers(api_key: str | None) -> dict:
@@ -390,7 +393,7 @@ def _fetch_models(row, api_key: str | None) -> dict:
         with _client(CONNECT_TIMEOUT + 10) as client:
             resp = client.get(f"{row['base_url']}/models",
                               headers=_headers(api_key))
-    except httpx.HTTPError as exc:
+    except (httpx.HTTPError, httpx.InvalidURL) as exc:
         latency = int((time.monotonic() - started) * 1000)
         message = (
             "Não consegui conectar no endpoint a partir do servidor "
@@ -490,7 +493,7 @@ def chat(user, endpoint_id: int, model: str | None, messages: list[dict],
         with _client(CHAT_TIMEOUT) as client:
             resp = client.post(f"{row['base_url']}/chat/completions",
                                json=payload, headers=_headers(api_key))
-    except httpx.HTTPError as exc:
+    except (httpx.HTTPError, httpx.InvalidURL) as exc:
         latency = int((time.monotonic() - started) * 1000)
         message = (f"Sem conexão com o endpoint local ({type(exc).__name__}). "
                    "Confira se ele está ligado e acessível do servidor.")

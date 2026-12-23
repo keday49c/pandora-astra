@@ -159,6 +159,15 @@ async def _auth_headers(settings: Settings, client: httpx.AsyncClient) -> dict:
     raise ProviderNotConfigured("IA não configurada: falta chave ou identidade gerenciada.")
 
 
+async def warm_auth(settings: Settings) -> None:
+    """Pré-aquece o token IMDS no startup: a 1ª mensagem após restart
+    não paga a obtenção do token (cold start) no caminho do usuário."""
+    if not settings.azure_use_managed_identity:
+        return
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        await _auth_headers(settings, client)
+
+
 def ensure_configured(settings: Settings) -> None:
     if not settings.ai_configured:
         raise ProviderNotConfigured(

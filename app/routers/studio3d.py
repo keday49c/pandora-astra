@@ -26,8 +26,7 @@ from pydantic import BaseModel, Field
 
 from ..deps import current_user, get_settings, workspace_of
 from ..services import studio3d as studio
-from ..services.quotas import (QuotaExceeded, check_daily_kind_quota,
-                               record_usage)
+from ..services.quotas import QuotaExceeded, record_usage, reserve_daily_kind
 
 # Router raiz sem prefixo: um único include_router(studio3d.router) no
 # main registra /api/v1/studio3d/* e /api/v1/collaboration/*.
@@ -66,11 +65,10 @@ def _collab_http(exc: studio.CollabError) -> HTTPException:
 
 def _reserve_export(settings, user, workspace_id: int, fmt: str) -> None:
     try:
-        check_daily_kind_quota(settings, user, EXPORT_KIND,
-                               "exportações 3D")
+        reserve_daily_kind(settings, user, workspace_id, EXPORT_KIND,
+                           "exportações 3D", {"format": fmt})
     except QuotaExceeded as exc:
         raise HTTPException(status_code=429, detail=exc.message) from exc
-    record_usage(user["id"], workspace_id, EXPORT_KIND, 1, {"format": fmt})
 
 
 def _export_response(scene: dict, fmt: str) -> Response:
@@ -258,8 +256,10 @@ def create_invite(payload: InviteIn, request: Request):
     user = current_user(request)
     settings = get_settings(request)
     try:
-        check_daily_kind_quota(settings, user, INVITE_KIND,
-                               "convites de colaboração")
+        reserve_daily_kind(settings, user, workspace_of(user), INVITE_KIND,
+                           "convites de colaboração",
+                           {"role": payload.role,
+                            "project_id": payload.project_id})
     except QuotaExceeded as exc:
         raise HTTPException(status_code=429, detail=exc.message) from exc
     try:
@@ -268,10 +268,10 @@ def create_invite(payload: InviteIn, request: Request):
             workspace_id=payload.workspace_id,
             project_id=payload.project_id)
     except studio.CollabError as exc:
+        record_usage(user["id"], workspace_of(user),
+                     f"{INVITE_KIND}_refund", -1,
+                     {"reason": "invite_failed"})
         raise _collab_http(exc) from exc
-    record_usage(user["id"], invite["workspace_id"], INVITE_KIND, 1,
-                 {"role": invite["role"],
-                  "project_id": invite["project_id"]})
     email_status = _send_invite_email(settings, user, invite, token)
     studio.set_invite_email_status(invite["id"], email_status)
     invite["email_status"] = email_status

@@ -691,7 +691,7 @@ def capabilities(request: Request):
          "stage": "ativação é escolha do OWNER na tela de Segurança"},
         {"id": "backup", "name": "Backup criptografado",
          "status": "available" if backup_configured else "unavailable",
-         "endpoint": None, "method": None,
+         "endpoint": "/api/v1/admin/backup/status", "method": "GET",
          "description": "Backup SQLite+storage criptografado com "
                         "restore testado (CLI/agendado na VM).",
          "reason": None if backup_configured else

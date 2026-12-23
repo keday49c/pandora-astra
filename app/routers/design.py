@@ -25,7 +25,7 @@ from ..services import design as design_service
 from ..services.design import (BrandKitNotFound, DesignAIUnavailable,
                                DesignNotFound, DesignQuotaExceeded,
                                PngUnavailable)
-from ..services.quotas import record_usage
+from ..services.quotas import QuotaExceeded, reserve_daily_kind
 
 router = APIRouter(prefix="/api/v1/design", tags=["design"])
 
@@ -162,9 +162,13 @@ def export_design(design_id: int, request: Request, format: str = "png",
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    record_usage(user["id"], workspace_of(user), "design_export", 1,
-                 {"design_id": design_id, "format": extension,
-                  "bytes": len(data)})
+    try:
+        reserve_daily_kind(get_settings(request), user, workspace_of(user),
+                           "design_export", "exportações de design",
+                           {"design_id": design_id, "format": extension,
+                            "bytes": len(data)}, multiplier=10)
+    except QuotaExceeded as exc:
+        raise HTTPException(status_code=429, detail=exc.message) from exc
     return Response(
         content=data, media_type=media_type,
         headers={"Content-Disposition":

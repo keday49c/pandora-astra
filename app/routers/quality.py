@@ -234,6 +234,32 @@ def observability_snapshot(request: Request, error_limit: int = 20):
     return {"observability": observability.observability_snapshot(limit)}
 
 
+@router.post("/projects/{project_id}/improvement-plan")
+def improvement_plan_project(project_id: int, payload: EvaluateProjectIn,
+                             request: Request):
+    """Melhoria automática (seção 73): plano priorizado do projeto."""
+    data = evaluate_project(project_id, payload, request)
+    return {"project": data["project"],
+            "report": data["report"],
+            "improvement_plan": quality_service.improvement_plan(
+                data["report"])}
+
+
+@router.post("/improvement-plan")
+def improvement_plan_inline(payload: EvaluateInlineIn, request: Request):
+    data = evaluate_inline(payload, request)
+    return {"report": data["report"],
+            "improvement_plan": quality_service.improvement_plan(
+                data["report"])}
+
+
+@router.get("/observability/alerts")
+@observability_router.get("/observability/alerts")
+def observability_alerts(request: Request):
+    _owner(request)
+    return {"alerts": observability.evaluate_alerts()}
+
+
 @router.post("/observability/reset")
 @observability_router.post("/observability/reset")
 def observability_reset(request: Request):

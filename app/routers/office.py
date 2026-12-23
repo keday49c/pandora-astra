@@ -20,7 +20,7 @@ from ..deps import current_user, get_settings, workspace_of
 from ..services import office as office_service
 from ..services import prompt_library
 from ..services.office import OfficeError
-from ..services.quotas import record_usage
+from ..services.quotas import QuotaExceeded, reserve_daily_kind
 
 router = APIRouter(prefix="/api/v1/office", tags=["office"])
 
@@ -65,16 +65,20 @@ def _safe_filename(title: str, extension: str) -> str:
     return f"{base or 'documento'}.{extension}"
 
 
-def _download(user, title: str, content: str, fmt: str,
+def _download(request: Request, user, title: str, content: str, fmt: str,
               sheet_name: str = "Dados", source: str = "document") -> Response:
     try:
         data, media_type, extension = office_service.export_document(
             title, content, fmt, sheet_name)
     except OfficeError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    record_usage(user["id"], workspace_of(user), "office_export", 1,
-                 {"format": extension, "source": source,
-                  "bytes": len(data)})
+    try:
+        reserve_daily_kind(get_settings(request), user, workspace_of(user),
+                           "office_export", "exportações Office",
+                           {"format": extension, "source": source,
+                            "bytes": len(data)}, multiplier=10)
+    except QuotaExceeded as exc:
+        raise HTTPException(status_code=429, detail=exc.message) from exc
     return Response(
         content=data, media_type=media_type,
         headers={"Content-Disposition":
@@ -92,7 +96,7 @@ def export_document(payload: ExportIn, request: Request):
     pptx (#/## abre slide, --- separa) | pdf (texto paginado) | csv.
     """
     user = current_user(request)
-    return _download(user, payload.title, payload.content, payload.format,
+    return _download(request, user, payload.title, payload.content, payload.format,
                      payload.sheet_name)
 
 
@@ -111,7 +115,7 @@ def export_artifact(artifact_id: int, request: Request,
         raise HTTPException(
             status_code=422,
             detail="Artefato sem conteúdo de texto para exportar.")
-    return _download(user, artifact["name"], content, format,
+    return _download(request, user, artifact["name"], content, format,
                      source="artifact")
 
 
@@ -144,7 +148,7 @@ def export_project(project_id: int, request: Request,
         content = "\n".join(
             "| " + " | ".join(cell.replace("|", "/") for cell in row) + " |"
             for row in [rows[0], ["---"] * 3] + rows[1:])
-        return _download(user, project["name"], content, fmt,
+        return _download(request, user, project["name"], content, fmt,
                          sheet_name="Arquivos", source="project")
     parts = [f"# {project['name']}"]
     if project["description"]:
@@ -172,7 +176,7 @@ def export_project(project_id: int, request: Request,
         parts.append("Aviso: exportação truncada no limite de "
                      f"{PROJECT_EXPORT_MAX_CHARS} caracteres; arquivos "
                      "restantes foram listados sem conteúdo.")
-    return _download(user, project["name"], "\n\n".join(parts), fmt,
+    return _download(request, user, project["name"], "\n\n".join(parts), fmt,
                      source="project")
 
 

@@ -19,7 +19,7 @@ from ..config import Settings
 from ..security import now_iso
 from . import ai as ai_service
 from . import jobs as jobs_service
-from .quotas import QuotaExceeded, check_daily_kind_quota, record_usage
+from .quotas import QuotaExceeded, record_usage, reserve_daily_kind
 
 SCHEDULES = ("manual", "daily", "weekly")
 STOPWORDS = {
@@ -123,11 +123,11 @@ def _source_text(automation) -> tuple[str, str]:
 async def run_automation(settings: Settings, automation, user,
                          trigger: str = "manual") -> dict:
     """Executa uma automação e persiste run/job/artefato/ledger."""
-    try:
-        check_daily_kind_quota(settings, user, "automation_run", "automações")
-    except QuotaExceeded:
-        raise
     workspace_id = automation["workspace_id"]
+    reserve_daily_kind(settings, user, workspace_id, "automation_run",
+                       "automações",
+                       {"automation_id": automation["id"],
+                        "trigger": trigger})
     job_id = jobs_service.create_job(
         user["id"], workspace_id, "automation_run",
         detail=f"Automação {automation['name']}",
@@ -172,7 +172,7 @@ async def run_automation(settings: Settings, automation, user,
             (finished, next_run(automation["schedule"]), finished,
              automation["id"]),
         )
-        record_usage(user["id"], workspace_id, "automation_run", 1,
+        record_usage(user["id"], workspace_id, "automation_run_detail", 0,
                      {"automation_id": automation["id"], "source": source,
                       "usage": usage})
         jobs_service.finish_job(job_id, "completed",
@@ -191,6 +191,9 @@ async def run_automation(settings: Settings, automation, user,
              automation["id"]),
         )
         jobs_service.finish_job(job_id, "failed", str(exc)[:300])
+        record_usage(user["id"], workspace_id, "automation_run_refund", -1,
+                     {"automation_id": automation["id"],
+                      "reason": str(exc)[:200]})
         raise
     row = db.query_one("SELECT * FROM automation_runs WHERE id = ?", (run_id,))
     return run_dict(row)

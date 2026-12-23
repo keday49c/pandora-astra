@@ -20,6 +20,7 @@ from .routers import (admin, artifacts, auth, billing, builder, conversations,
                       office, profile, projects, quality, research,
                       studio3d, workspaces)
 from .security import SESSION_COOKIE, user_for_token
+from .services import ai as ai_service
 from .services import automations as automations_service
 from .services import executable as executable_service
 from .services import image_gen as image_gen_service
@@ -27,7 +28,7 @@ from .services.observability import ObservabilityMiddleware
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = BASE_DIR / "frontend"
-VERSION = "0.6.0"
+VERSION = "0.6.1"
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -46,6 +47,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                        executable_service.resume_pending_executable_jobs):
             with contextlib.suppress(Exception):
                 resume(settings)
+        # Token IMDS pré-aquecido: 1ª mensagem sem cold start de auth.
+        with contextlib.suppress(Exception):
+            await ai_service.warm_auth(settings)
         task = None
         if settings.automation_scheduler:
             async def _scheduler():
@@ -149,7 +153,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 if not user or user["role"] != "OWNER":
                     return JSONResponse(status_code=503, content={"error": {
                         "code": 503,
-                        "message": data.get("message") or "Estamos em manutenção programada. Voltamos em breve.",
+                        "message": data.get("message") or "Estamos em manutenção programada.",
                         "maintenance": True,
                         "support_email": "usaesuporte@gmail.com",
                     }})

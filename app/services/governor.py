@@ -21,6 +21,7 @@ _gpu_cache: dict = {"at": 0.0, "value": None}
 _lock = threading.Lock()
 _in_use: dict[str, int] = {}
 _semaphores: dict[str, threading.BoundedSemaphore] = {}
+_semaphore_limits: dict[str, int] = {}
 
 # Prioridades do plano (seção 28): P0 auth/interativo ... P5 render/manutenção.
 TASK_KINDS = ("chat", "documents", "media", "render", "indexing")
@@ -178,9 +179,11 @@ def slot(kind: str, data_dir: Path, timeout: float = 30.0):
     limit = measure(data_dir)["concurrency_limits"][kind]
     with _lock:
         sem = _semaphores.get(kind)
-        if sem is None:
+        if sem is None or (_semaphore_limits.get(kind) != limit
+                           and _in_use.get(kind, 0) == 0):
             sem = threading.BoundedSemaphore(limit)
             _semaphores[kind] = sem
+            _semaphore_limits[kind] = limit
     acquired = sem.acquire(timeout=timeout)
     if acquired:
         with _lock:

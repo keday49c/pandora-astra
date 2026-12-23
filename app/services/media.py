@@ -48,6 +48,7 @@ from .. import db
 from ..config import Settings
 from ..security import now_iso
 from . import jobs as jobs_service
+from . import governor
 from .quotas import check_storage_quota, record_usage
 
 TTS_MAX_CHARS = 2000
@@ -718,8 +719,9 @@ def execute_video_job(settings: Settings, job_id: int, payload: dict) -> None:
         if user is None:
             raise MediaError("Usuário do job não existe mais.")
         spec = json.loads((input_dir / "spec.json").read_text("utf-8"))
-        built = build_slideshow(settings, job_id=job_id,
-                                input_dir=input_dir, spec=spec)
+        with governor.slot("media", settings.data_dir, timeout=120):
+            built = build_slideshow(settings, job_id=job_id,
+                                    input_dir=input_dir, spec=spec)
         jobs_service.update_job(job_id, status="running", progress=92,
                                 stage="Salvando o vídeo")
         title = spec.get("title") or "Vídeo Pandora Astra"

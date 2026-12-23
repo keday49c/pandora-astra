@@ -30,8 +30,7 @@ from ..deps import current_user, get_settings, workspace_of
 from ..security import now_iso
 from ..services import jobs as jobs_service
 from ..services import media as media_service
-from ..services.quotas import (QuotaExceeded, check_daily_kind_quota,
-                               record_usage)
+from ..services.quotas import QuotaExceeded, record_usage, reserve_daily_kind
 
 router = APIRouter(prefix="/api/v1/media", tags=["media"])
 
@@ -41,10 +40,10 @@ _semaphore = threading.BoundedSemaphore(3)  # ffmpeg é pesado de CPU
 def _reserve(settings, user, workspace_id: int, kind: str, label: str,
              metadata: dict | None = None) -> None:
     try:
-        check_daily_kind_quota(settings, user, kind, label)
+        reserve_daily_kind(settings, user, workspace_id, kind, label,
+                           metadata or {})
     except QuotaExceeded as exc:
         raise HTTPException(status_code=429, detail=exc.message) from exc
-    record_usage(user["id"], workspace_id, kind, 1, metadata or {})
 
 
 def _refund(user_id: int, workspace_id: int, kind: str, reason: str) -> None:

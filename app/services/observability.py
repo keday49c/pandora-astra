@@ -534,3 +534,67 @@ class ObservabilityMiddleware:
                     method=method.upper(), route=normalize_path(path),
                     status=status, duration_ms=round(duration_ms, 3))
             reset_request_id(token)
+
+
+# ---------------------------------------------------------------------------
+# Alertas (observabilidade): avaliação determinística do snapshot
+# ---------------------------------------------------------------------------
+
+#: Limiares padrão dos alertas internos (sem envio externo: o OWNER vê
+#: no painel; envio por e-mail/webhook exige canal configurado pelo dono).
+ALERT_THRESHOLDS = {
+    "error_rate_5xx_percent": 5.0,
+    "min_requests_for_rate": 20,
+    "p95_ms": 3000.0,
+    "recent_errors": 10,
+}
+
+
+def evaluate_alerts(snapshot: dict | None = None) -> dict:
+    """Avalia o snapshot e devolve alertas ativos (vazio = saudável).
+
+    Regras: taxa 5xx acima do limiar (com volume mínimo), p95 de
+    qualquer rota acima do limiar, e muitos erros recentes."""
+    snap = snapshot if snapshot is not None else observability_snapshot()
+    counters = snap.get("counters") or {}
+    total = sum(v for k, v in counters.items()
+                if k.startswith("http_requests_total"))
+    errors_5xx = sum(v for k, v in counters.items()
+                     if k.startswith("http_requests_total")
+                     and "status_class=5xx" in k)
+    alerts: list[dict] = []
+    if total >= ALERT_THRESHOLDS["min_requests_for_rate"] and total:
+        rate = 100.0 * errors_5xx / total
+        if rate > ALERT_THRESHOLDS["error_rate_5xx_percent"]:
+            alerts.append({
+                "id": "error_rate_5xx", "severity": "alta",
+                "message": f"Taxa de erros 5xx em {rate:.1f}% "
+                           f"({errors_5xx}/{total} requisições).",
+                "value": round(rate, 2),
+                "threshold": ALERT_THRESHOLDS["error_rate_5xx_percent"],
+            })
+    for series, stats in (snap.get("latencies") or {}).items():
+        p95 = (stats or {}).get("p95_ms")
+        if p95 is not None and p95 > ALERT_THRESHOLDS["p95_ms"]:
+            alerts.append({
+                "id": "latency_p95", "severity": "média",
+                "message": f"p95 alto em {series}: {p95:.0f} ms.",
+                "value": p95, "threshold": ALERT_THRESHOLDS["p95_ms"],
+            })
+    recent = len(snap.get("recent_errors") or [])
+    if recent >= ALERT_THRESHOLDS["recent_errors"]:
+        alerts.append({
+            "id": "recent_errors", "severity": "média",
+            "message": f"{recent} erros recentes registrados.",
+            "value": recent,
+            "threshold": ALERT_THRESHOLDS["recent_errors"],
+        })
+    return {
+        "healthy": not alerts,
+        "alerts": alerts,
+        "requests_total": total,
+        "errors_5xx": errors_5xx,
+        "thresholds": dict(ALERT_THRESHOLDS),
+        "note": ("Alertas internos do painel do OWNER; nenhum envio "
+                 "externo sem canal configurado pelo proprietário."),
+    }

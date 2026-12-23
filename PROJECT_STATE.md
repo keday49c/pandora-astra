@@ -1,6 +1,6 @@
 # Project State — Pandora Astra
 
-Versão integrada: **0.6.0** (2026-12-23). Produção:
+Versão no código: **0.6.1** (2026-12-23; deploy na VM é frente separada). Produção:
 https://astra.lamayoai.com (VM `vm-a10-david`, `F:\PandoraAstra`,
 porta 8810 atrás do Caddy). Repo privado `keday49c/pandora-astra`.
 
@@ -22,15 +22,16 @@ porta 8810 atrás do Caddy). Repo privado `keday49c/pandora-astra`.
   serviços (ledger + reembolso), MP BRL + webhook, admin, suporte,
   termos/privacidade, perfil, reclamações. Capabilities honestas sem
   `coming_soon`.
-- Testes: 215 pytest verdes na integração v0.6.0.
+- Testes: 274 pytest verdes + 8 de fechamento da auditoria (v0.6.1).
 
 ## Fila restante
 
-Transcrição whisper local; toolchain APK; .app (exige Mac); editor
-visual de flows; marketplace de extensões; melhoria automática;
-alertas externos; instalador; CNPJ nos termos; ativação MFA pelo
-David; destino externo do backup; 1ª transação real controlada;
-homologação visual do David.
+Transcrição whisper local na VM; toolchain APK; .app (exige Mac);
+editor visual de flows; marketplace público de extensões; alertas
+externos; instalador; CNPJ nos termos; ativação MFA pelo David;
+destino externo do backup; 1ª transação real controlada;
+homologação visual do David. (Melhoria automática, alertas internos,
+cotas atômicas e UI completa dos Estúdios fechados na v0.6.1.)
 
 Também ligados: multi-workspace + command palette, IA local, extensões,
 MFA TOTP OWNER + verificação de e-mail, backup criptografado (restore

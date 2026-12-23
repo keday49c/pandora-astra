@@ -22,8 +22,7 @@ from ..deps import current_user, get_settings, workspace_of
 from ..security import now_iso
 from ..services import music as music_service
 from ..services import studio3d as collab
-from ..services.quotas import (QuotaExceeded, check_daily_kind_quota,
-                               record_usage)
+from ..services.quotas import QuotaExceeded, record_usage, reserve_daily_kind
 
 router = APIRouter(prefix="/api/v1/music", tags=["music"])
 KIND = "music_generate"
@@ -82,12 +81,12 @@ def generate(payload: GenerateIn, request: Request):
                 detail="Projeto não encontrado ou sem permissão de edição.")
         workspace_id = int(project["workspace_id"])
     try:
-        check_daily_kind_quota(settings, user, KIND, "músicas procedurais")
+        reserve_daily_kind(settings, user, workspace_id, KIND,
+                           "músicas procedurais",
+                           {"style": payload.style, "scale": payload.scale,
+                            "bpm": payload.bpm, "bars": payload.bars})
     except QuotaExceeded as exc:
         raise HTTPException(status_code=429, detail=exc.message) from exc
-    record_usage(user["id"], workspace_id, KIND, 1,
-                 {"style": payload.style, "scale": payload.scale,
-                  "bpm": payload.bpm, "bars": payload.bars})
     try:
         result = music_service.compose(
             style=payload.style, bpm=payload.bpm, scale=payload.scale,

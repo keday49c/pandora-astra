@@ -1,6 +1,6 @@
 # Status — Pandora Astra
 
-Atualizado em 2026-12-23 (integração v0.6.0). Produção:
+Atualizado em 2026-12-23 (v0.6.1, fechamento da auditoria; deploy na VM é frente separada). Produção:
 https://astra.lamayoai.com — VM Azure `vm-a10-david`, `F:\PandoraAstra`,
 bind `127.0.0.1:8810` atrás do Caddy existente. Gaia e Shezeni são
 projetos separados e intocados por este deploy.
@@ -36,7 +36,31 @@ tokens, inclui reasoning) com effort **xhigh** via parâmetro próprio —
 decisão registrada para o JSON de arquivos caber no teto; o modo Ultra
 do chat segue `max`.
 
-Testes: suíte completa `pytest` verde (215 testes) na integração.
+Testes: suíte completa `pytest` verde na integração (274) + suíte de
+fechamento `tests/test_pendencias_fechamento.py` (prova real das
+ferramentas, cotas atômicas sob concorrência, nenhum `coming_soon`/
+"em breve" em app/frontend).
+
+## v0.6.1 — fechamento das pendências da auditoria
+
+- Cotas atômicas (reserva sob lock) em TODOS os serviços cobrados:
+  chat, Builder, imagem (teto próprio GPU), vídeo/voz/transcrição,
+  Flow, pesquisa, música, exportações 3D/Office/Design (Office/Design
+  com teto 10× o diário do plano), convites, executável, automações,
+  IA local e extensões; reembolso em falha.
+- Governor governa jobs pesados: slot adaptativo em imagem (render),
+  vídeo ffmpeg e build de executável (media); semáforo acompanha o
+  teto medido quando ocioso.
+- Melhoria automática (§73): plano priorizado a partir do Quality
+  Engine com ganho estimado e score projetado (API + UI); alertas de
+  observabilidade internos (taxa 5xx, p95, erros recentes) no painel
+  do OWNER; status de backup criptografado (OWNER, sem segredo).
+- UI dos Estúdios completa: instalar/ativar/remover extensões, chat
+  com IA local, avaliar projeto/plano de melhoria/performance/
+  alertas/backup, preferências de notificação e onboarding de
+  primeiro acesso na home.
+- IA local: cliente HTTP sem proxy do ambiente (local-only de
+  verdade; proxy malformado derrubava a chamada).
 
 ## Preços e billing
 
@@ -53,7 +77,7 @@ em todos os serviços, com ledger e reembolso em falha.
 2. APK: toolchain Android (JDK 17 + SDK) na VM, se o David aprovar o
    espaço; .app macOS: exige Mac — indisponível até lá.
 3. Editor visual de flows; marketplace público de extensões.
-4. Melhoria automática, alertas externos de observabilidade, instalador.
+4. Alertas externos (e-mail/webhook, canal do David), instalador.
 5. CNPJ/razão social/endereço nos termos (David fornece, nunca inventar),
    ativação do MFA pelo David, destino externo do backup agendado,
    1ª transação real controlada (David autoriza o valor), homologação

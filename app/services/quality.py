@@ -1499,3 +1499,84 @@ def render_baseline_markdown(report: Mapping,
               json.dumps(report, ensure_ascii=False, indent=2),
               "```", ""]
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# Melhoria automática (seção 73): plano priorizado a partir do relatório
+# ---------------------------------------------------------------------------
+
+#: Ação corretiva determinística por verificação (nunca aplica código
+#: sozinho: devolve o plano para o usuário/Builder executar e reavaliar).
+IMPROVEMENT_ACTIONS = {
+    "files_present": "Remover caminhos duplicados/inseguros e garantir "
+                     "ao menos um arquivo no projeto.",
+    "entry_point": "Criar index.html na raiz como página de entrada.",
+    "html_structure": "Completar DOCTYPE, html/head/body, title e "
+                      "meta charset; corrigir tags e ids duplicados.",
+    "internal_links": "Corrigir referências internas quebradas para "
+                      "arquivos existentes do projeto.",
+    "accessibility_images_alt": "Adicionar alt descritivo em todas "
+                                "as imagens.",
+    "accessibility_lang": "Declarar lang no html (ex.: pt-BR).",
+    "accessibility_contrast": "Ajustar pares cor/fundo para contraste "
+                              "WCAG AA (>= 4.5:1 texto normal).",
+    "responsive_viewport": "Adicionar meta viewport e regras "
+                           "responsivas (media queries/unidades fluidas).",
+    "size_budget": "Reduzir o peso dos arquivos grandes do projeto.",
+    "security_dangerous_patterns": "Remover segredos/placeholder do "
+                                   "código e padrões perigosos (eval, "
+                                   "handlers inline); segredo nunca vai "
+                                   "no frontend.",
+    "security_external_resources": "Usar https e integrity (SRI) nos "
+                                   "recursos externos.",
+}
+
+
+def improvement_plan(report: Mapping) -> dict:
+    """Plano de melhoria priorizado (FAIL antes de WARNING, maior peso
+    primeiro) com ganho de score estimado por ação e score projetado.
+
+    Determinístico e honesto: estima pontos pela regra de pontuação do
+    próprio relatório; não altera nenhum arquivo."""
+    checks = list(report.get("checks") or [])
+    scoring = report.get("scoring") or {}
+    evaluated = float(scoring.get("evaluated_weight") or 0)
+    earned = float(scoring.get("earned_points") or 0)
+    rank = {FAIL: 0, WARNING: 1}
+    pending = [c for c in checks if c.get("status") in rank]
+    pending.sort(key=lambda c: (rank[c["status"]],
+                                -float(c.get("weight") or 0)))
+    actions = []
+    projected_earned = earned
+    for order, check in enumerate(pending, start=1):
+        weight = float(check.get("weight") or 0)
+        current = float(check.get("earned_points") or 0)
+        gain_points = max(0.0, weight - current)
+        projected_earned += gain_points
+        actions.append({
+            "order": order,
+            "check_id": check.get("id"),
+            "title": check.get("title"),
+            "status": check.get("status"),
+            "priority": "alta" if check.get("status") == FAIL else "média",
+            "action": IMPROVEMENT_ACTIONS.get(
+                check.get("id"),
+                f"Corrigir: {check.get('message') or check.get('title')}"),
+            "details": list(check.get("details") or [])[:5],
+            "gain_points": gain_points,
+            "gain_score": (round(100.0 * gain_points / evaluated, 2)
+                           if evaluated else 0.0),
+        })
+    projected_score = (round(100.0 * projected_earned / evaluated, 2)
+                       if evaluated else report.get("score"))
+    return {
+        "project_id": report.get("project_id"),
+        "current_score": report.get("score"),
+        "overall_status": report.get("overall_status"),
+        "projected_score_if_all_fixed": projected_score,
+        "actions": actions,
+        "next_action": actions[0] if actions else None,
+        "note": ("Plano gerado automaticamente do relatório de qualidade; "
+                 "nenhum arquivo é alterado sem o usuário/Builder "
+                 "executar e reavaliar."),
+    }
