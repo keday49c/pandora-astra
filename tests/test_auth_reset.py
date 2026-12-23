@@ -109,3 +109,44 @@ def test_pagina_redefinir_senha_e_servida(client):
     resp = client.get("/redefinir-senha?token=abc")
     assert resp.status_code == 200
     assert "reset-form" in resp.text
+
+
+def test_login_cadastro_e_reset_sao_telas_separadas(client):
+    for rota in ("/", "/entrar", "/login", "/cadastro", "/recuperar-senha",
+                 "/redefinir-senha"):
+        resp = client.get(rota)
+        assert resp.status_code == 200, rota
+        assert resp.headers.get("cache-control") == "no-store", rota
+    html = client.get("/entrar").text
+    # Sem abas e sem formulário único de auth
+    assert "auth-tabs" not in html and 'id="auth-form"' not in html
+    # Login: só e-mail (username) e senha atual, sem campo Nome
+    login = html.split('id="login-view"')[1].split('id="register-view"')[0]
+    assert 'autocomplete="username"' in login
+    assert 'autocomplete="current-password"' in login
+    assert "Nome" not in login and 'href="/cadastro"' in login
+    assert 'href="/recuperar-senha"' in login
+    # Cadastro: nome, e-mail, senha nova + confirmação
+    cadastro = html.split('id="register-view"')[1].split('id="reset-view"')[0]
+    assert 'autocomplete="name"' in cadastro
+    assert 'autocomplete="email"' in cadastro
+    assert cadastro.count('autocomplete="new-password"') == 2
+    assert 'href="/entrar"' in cadastro
+    # Reset: tela própria, só nova senha, sem nome/e-mail/abas
+    reset = html.split('id="reset-view"')[1].split('id="recovery-view"')[0]
+    assert "Nova senha" in reset and "Salvar nova senha e entrar" in reset
+    assert "E-mail" not in reset and "Nome" not in reset
+    assert 'name="nova-senha-astra"' in reset
+
+
+def test_app_js_sem_cache_e_com_timeout(client):
+    resp = client.get("/app.js")
+    assert resp.status_code == 200
+    assert resp.headers.get("cache-control") == "no-store"
+    assert "AbortSignal.timeout" in resp.text
+    assert "tab-login" not in resp.text and "setAuthMode" not in resp.text
+
+
+def test_css_hidden_nao_e_anulado_por_display_flex(client):
+    css = client.get("/styles.css").text
+    assert "[hidden]{display:none!important}" in css.replace(" ", "")

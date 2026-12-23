@@ -33,6 +33,7 @@ function toast(msg) {
 
 async function api(path, options = {}) {
   const resp = await fetch(path, {
+    signal: options.signal || AbortSignal.timeout(20000),
     credentials: "same-origin",
     headers: { "Content-Type": "application/json", ...(options.headers || {}) },
     ...options,
@@ -58,82 +59,83 @@ $("#theme-toggle").addEventListener("click", () => {
   applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
 });
 
-/* ---------- Autenticação ---------- */
-function setAuthMode(mode) {
-  state.authMode = mode;
-  $("#tab-login").classList.toggle("active", mode === "login");
-  $("#tab-register").classList.toggle("active", mode === "register");
-  $("#field-name").hidden = mode === "login";
-  $("#field-password-confirm").hidden = mode === "login";
-  $("#auth-password-confirm").required = mode === "register";
-  $("#auth-submit").textContent = mode === "login" ? "Entrar" : "Criar conta";
-  $("#auth-password").autocomplete = mode === "login" ? "current-password" : "new-password";
-  $("#auth-error").hidden = true;
+/* ---------- Autenticação: login, cadastro e recuperação são telas separadas ---------- */
+const AUTH_VIEWS = ["#login-view", "#register-view", "#reset-view", "#recovery-view"];
+function showOnly(viewSel) {
+  for (const sel of AUTH_VIEWS) { const el = $(sel); if (el) el.hidden = sel !== viewSel; }
+  $("#shell").hidden = viewSel !== null;
 }
-$("#tab-login").addEventListener("click", () => setAuthMode("login"));
-$("#tab-register").addEventListener("click", () => setAuthMode("register"));
+function bindShowPassword(checkboxSel, inputSels) {
+  $(checkboxSel).addEventListener("change", (ev) => {
+    const type = ev.target.checked ? "text" : "password";
+    for (const sel of inputSels) $(sel).type = type;
+  });
+}
+bindShowPassword("#login-show-password", ["#login-password"]);
+bindShowPassword("#register-show-password", ["#register-password", "#register-password-confirm"]);
 
-let authSubmitting = false;
-$("#auth-show-password").addEventListener("change", (ev) => {
-  const type = ev.target.checked ? "text" : "password";
-  $("#auth-password").type = type;
-  $("#auth-password-confirm").type = type;
-});
-$("#auth-form").addEventListener("submit", async (ev) => {
+let loginSubmitting = false;
+$("#login-form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
-  if (authSubmitting) return; // duplo clique/Enter não reenvia (evita 409 após criar)
-  const email = $("#auth-email").value.trim();
-  const password = $("#auth-password").value;
-  const errEl = $("#auth-error");
-  const okEl = $("#auth-ok");
-  const btn = $("#auth-submit");
-  errEl.hidden = true;
-  okEl.hidden = true;
-  if (state.authMode === "register" && password !== $("#auth-password-confirm").value) {
-    errEl.textContent = "As senhas não conferem. Digite a mesma senha nos dois campos.";
-    errEl.hidden = false;
-    return;
-  }
-  authSubmitting = true;
-  btn.disabled = true;
-  btn.textContent = state.authMode === "register" ? "Criando conta…" : "Entrando…";
+  if (loginSubmitting) return;
+  const errEl = $("#login-error"), okEl = $("#login-ok"), btn = $("#login-submit");
+  errEl.hidden = true; okEl.hidden = true;
+  loginSubmitting = true; btn.disabled = true; btn.textContent = "Entrando…";
   try {
-    if (state.authMode === "register") {
-      await api("/api/v1/auth/register", {
-        method: "POST",
-        body: JSON.stringify({ name: $("#auth-name").value.trim(), email, password }),
-      });
-      okEl.textContent = "Conta criada. Entrando…";
-      okEl.hidden = false;
-    } else {
-      await api("/api/v1/auth/login", {
-        method: "POST", body: JSON.stringify({ email, password }),
-      });
-      okEl.textContent = "Entrando…";
-      okEl.hidden = false;
-    }
+    await api("/api/v1/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ email: $("#login-email").value.trim(), password: $("#login-password").value }),
+    });
+    okEl.textContent = "Entrando…"; okEl.hidden = false;
+    history.replaceState(null, "", "/");
     if (!(await boot())) {
-      errEl.textContent = "Sua conta foi aceita, mas a sessão não foi mantida neste navegador. " +
-        "Tente entrar de novo; se continuar, peça um link de redefinição de senha ao suporte.";
-      errEl.hidden = false;
+      errEl.textContent = "Login aceito, mas a sessão não foi mantida neste navegador. Tente entrar de novo; se continuar, peça um link de redefinição ao suporte.";
+      errEl.hidden = false; okEl.hidden = true;
     }
   } catch (err) {
-    // Cadastro repetido (ex.: duplo envio) com sessão já válida: entra direto.
-    if (state.authMode === "register" && err.status === 409 && (await boot())) return;
+    errEl.textContent = err.message; errEl.hidden = false;
+  } finally {
+    loginSubmitting = false; btn.disabled = false; btn.textContent = "Entrar";
+  }
+});
+
+let registerSubmitting = false;
+$("#register-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  if (registerSubmitting) return; // duplo clique/Enter não reenvia
+  const errEl = $("#register-error"), okEl = $("#register-ok"), btn = $("#register-submit");
+  errEl.hidden = true; okEl.hidden = true;
+  const password = $("#register-password").value;
+  if (password !== $("#register-password-confirm").value) {
+    errEl.textContent = "As senhas não conferem. Digite a mesma senha nos dois campos.";
+    errEl.hidden = false; return;
+  }
+  registerSubmitting = true; btn.disabled = true; btn.textContent = "Criando conta…";
+  try {
+    await api("/api/v1/auth/register", {
+      method: "POST",
+      body: JSON.stringify({ name: $("#register-name").value.trim(), email: $("#register-email").value.trim(), password }),
+    });
+    okEl.textContent = "Conta criada. Entrando…"; okEl.hidden = false;
+    history.replaceState(null, "", "/");
+    if (!(await boot())) {
+      errEl.textContent = "Sua conta foi criada, mas a sessão não foi mantida neste navegador. Entre pela tela de login com o e-mail e a senha que você acabou de cadastrar.";
+      errEl.hidden = false; okEl.hidden = true;
+    }
+  } catch (err) {
+    if (err.status === 409 && (await boot())) return; // já logado: entra direto
     errEl.textContent = err.status === 409
-      ? "Já existe conta com este e-mail. Use a aba Entrar com a sua senha — ou peça um link de redefinição ao suporte."
+      ? "Já existe conta com este e-mail. Entre pela tela de login — ou peça um link de redefinição ao suporte."
       : err.message;
     errEl.hidden = false;
   } finally {
-    authSubmitting = false;
-    btn.disabled = false;
-    btn.textContent = state.authMode === "login" ? "Entrar" : "Criar conta";
+    registerSubmitting = false; btn.disabled = false; btn.textContent = "Criar conta";
   }
 });
 
 $("#btn-logout").addEventListener("click", async () => {
   await api("/api/v1/auth/logout", { method: "POST" }).catch(() => {});
-  location.reload();
+  location.href = "/entrar";
 });
 
 /* ---------- Navegação ---------- */
@@ -767,14 +769,15 @@ async function boot() {
     state.user = me.user;
     state.workspace = me.workspace;
   } catch {
-    $("#auth-view").hidden = false;
-    $("#reset-view").hidden = true;
-    $("#shell").hidden = true;
+    const path = location.pathname;
+    if (path === "/cadastro") showOnly("#register-view");
+    else if (path === "/recuperar-senha") showOnly("#recovery-view");
+    else { showOnly("#login-view"); if (path !== "/entrar") history.replaceState(null, "", "/entrar"); }
     return false;
   }
-  $("#auth-view").hidden = true;
-  $("#reset-view").hidden = true;
-  $("#shell").hidden = false;
+  showOnly(null);
+  if (["/entrar", "/login", "/cadastro", "/recuperar-senha"].includes(location.pathname))
+    history.replaceState(null, "", "/");
   $("#user-name").textContent = state.user.name;
   $("#user-plan").textContent = "Plano " + state.user.plan_id +
     (state.user.role === "OWNER" ? " · proprietário" : "");
@@ -829,9 +832,7 @@ $("#reset-form").addEventListener("submit", async (ev) => {
 });
 async function initReset() {
   const token = new URLSearchParams(location.search).get("token") || "";
-  $("#auth-view").hidden = true;
-  $("#shell").hidden = true;
-  $("#reset-view").hidden = false;
+  showOnly("#reset-view");
   if (!token) {
     const errEl = $("#reset-error");
     errEl.textContent = "Link incompleto. Peça um novo link de redefinição ao suporte.";
