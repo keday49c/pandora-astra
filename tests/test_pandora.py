@@ -144,15 +144,17 @@ def test_provider_status_not_configured(owner):
 def test_planos_sem_preco_e_billing_desabilitado(owner):
     data = owner.get("/api/v1/plans").json()
     assert [p["id"] for p in data["plans"]] == [
-        "starter", "creator", "pro", "ultra", "business"]
-    # Preços aprovados pelo David em 2026-12-23 13:27 -03.
+        "free", "starter", "creator", "pro", "ultra", "business"]
+    # Preços aprovados pelo David em 2026-12-23 13:27 -03; Free = R$0.
     assert [p["price_brl_cents"] for p in data["plans"]] == [
-        1990, 4990, 9990, 19990, 49990]
+        0, 1990, 4990, 9990, 19990, 49990]
+    # Quem não pagou está no Free, e só o Free é o plano atual.
+    assert [p["id"] for p in data["plans"] if p["is_current"]] == ["free"]
     assert data["billing"]["prices_active"] is True
     checkout = owner.post("/api/v1/billing/checkout",
                           json={"plan_id": "creator", "provider": "mercadopago"})
-    assert checkout.status_code == 503
-    assert "configuração" in checkout.json()["error"]["message"].lower()
+    assert checkout.status_code == 200, checkout.text
+    assert "mercadopago.com.br/subscriptions/checkout" in checkout.json()["checkout_url"]
 
 
 def test_cota_diaria_bloqueia_com_429(tmp_path):
@@ -213,10 +215,10 @@ def test_chat_streaming_ledger_e_cota(tmp_path, monkeypatch):
 
 
 def test_limite_de_projetos_do_plano(owner):
-    for i in range(3):  # starter: 3 projetos
-        assert owner.post("/api/v1/projects",
-                          json={"name": f"P{i}"}).status_code == 201
-    resp = owner.post("/api/v1/projects", json={"name": "Quarto"})
+    # Cadastro novo = Free: 1 projeto só, para teste.
+    assert owner.post("/api/v1/projects",
+                      json={"name": "P0"}).status_code == 201
+    resp = owner.post("/api/v1/projects", json={"name": "Segundo"})
     assert resp.status_code == 429
 
 
