@@ -127,3 +127,34 @@ Atualizado em 2026-12-23. **No ar em https://astra.lamayoai.com** (HTTPS válido
   processo da porta 8810.
 - Pendente: homologação visual do David da v0.4; cron de reconciliação;
   webhook Stripe (limite de endpoints) e aplicação MP própria.
+
+## Atualização 2026-12-23 ~14:45 -03 — v0.4.1 NO AR (Builder assíncrono + reconciliação)
+
+- Builder assíncrono: POST /builder/generate e /edit respondem 202 em
+  ~0,4s com job persistido; progresso por marcos reais (0 fila, 10
+  preparando, 20 gerando, 80 validando, 90 gravando, 100 concluído),
+  polling GET /builder/jobs/{id}, SSE /builder/jobs/{id}/stream, lista
+  /builder/jobs; frontend com barra de progresso (etapa + %). Cota
+  reservada ao enfileirar e reembolsada uma única vez em falha
+  (builder_generation_refund); restart retoma queued e encerra running
+  órfão com reembolso. Builder usa modo ultra (16k) e retenta enxuto se
+  o JSON truncar (pro/8k truncava e caía no template).
+- Provas: pytest 71/71 local; deploy com backup
+  F:\PandoraAstra\backups\pre-v041-20261223-141955, hash do pacote
+  conferido, kill só do PID da porta 8810, health externo 0.4.1,
+  usuários/sessões 4/3 preservados, Shezeni 200, Gaia 200. Ponta a ponta
+  externo com usuário temporário (removido depois): 202 em 0,41s,
+  job running 20% → completed 100% em 92,7s, source=ai
+  gpt-6.3-astra, usage 378/8.555 tokens, 4 arquivos, preview 200,
+  ZIP íntegro. Repo privado main d56ddbd (54 arquivos).
+- Reconciliação: endpoint GET /billing/reconcile/state (token/OWNER) +
+  script infrastructure/windows/Reconcile-Apply.ps1 (-CheckOnly/-State/
+  -PayloadFile; token lido do .env da VM, nunca sai dela). Prova na VM:
+  "OK token aceito; assinaturas conhecidas=0 eventos pendentes=0".
+  Cron Muse pandora-astra-assinaturas-reconciliacao-15min criado
+  (15 min, próximo ~15:01 -03) e execução de prova disparada; reporta
+  só mudança real. MP segue aguardando aplicação própria do David;
+  Stripe webhook: leitura mostrou 12 endpoints live (não 16) — tentar
+  criar sem apagar nada; candidatos disabled listados no relatório.
+- Imagem: avaliação em andamento (Azure vs GPU A10 local); botão segue
+  "em breve" honesto até prova real e decisão de custo do David.
