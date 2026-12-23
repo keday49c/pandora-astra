@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="pt-BR" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Pandora Astra</title>
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<div id="app">
+  <!-- Tela de autenticação -->
+  <section id="auth-view" class="auth-view" hidden>
+    <div class="auth-card">
+      <img src="/assets/logo.svg" alt="" class="auth-logo">
+      <h1>Pandora <span>Astra</span></h1>
+      <p class="muted">Transforme suas ideias em projetos, experiências e resultados.</p>
+      <div class="auth-tabs" role="tablist">
+        <button id="tab-login" class="auth-tab active" type="button">Entrar</button>
+        <button id="tab-register" class="auth-tab" type="button">Criar conta</button>
+      </div>
+      <form id="auth-form">
+        <label id="field-name" hidden>Nome
+          <input id="auth-name" type="text" autocomplete="name" maxlength="120">
+        </label>
+        <label>E-mail
+          <input id="auth-email" type="email" autocomplete="email" required maxlength="200">
+        </label>
+        <label>Senha
+          <input id="auth-password" type="password" autocomplete="current-password" required minlength="8" maxlength="200">
+        </label>
+        <p id="auth-error" class="form-error" role="alert" hidden></p>
+        <button id="auth-submit" class="btn btn-primary btn-block" type="submit">Entrar</button>
+      </form>
+      <p class="muted small">O primeiro cadastro vira a conta proprietária (OWNER).</p>
+    </div>
+  </section>
+
+  <!-- Aplicação -->
+  <div id="shell" class="shell" hidden>
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-head">
+        <img src="/assets/logo.svg" alt="" class="logo-img">
+        <span class="brand">Pandora <strong>Astra</strong></span>
+        <button id="sidebar-toggle" class="icon-btn" type="button" aria-label="Recolher menu">‹</button>
+      </div>
+      <button id="btn-new-chat" class="btn btn-primary btn-block nav-label" type="button">+ Nova conversa</button>
+      <nav class="sidebar-nav" aria-label="Navegação principal">
+        <button class="nav-item" data-view="home" type="button"><span class="nav-icon">⌂</span><span class="nav-label">Início</span></button>
+        <button class="nav-item" data-view="conversations" type="button"><span class="nav-icon">◐</span><span class="nav-label">Conversas</span></button>
+        <button class="nav-item" data-view="projects" type="button"><span class="nav-icon">▦</span><span class="nav-label">Projetos</span></button>
+        <button class="nav-item" data-view="tasks" type="button"><span class="nav-icon">☰</span><span class="nav-label">Tarefas</span></button>
+        <button class="nav-item" data-view="usage" type="button"><span class="nav-icon">◔</span><span class="nav-label">Consumo</span></button>
+        <button class="nav-item" data-view="plans" type="button"><span class="nav-icon">◆</span><span class="nav-label">Planos</span></button>
+        <button class="nav-item" data-view="settings" type="button"><span class="nav-icon">⚙</span><span class="nav-label">Configurações</span></button>
+      </nav>
+      <div class="sidebar-foot">
+        <div id="provider-chip" class="provider-chip" title="Estado do provedor de IA">IA: verificando…</div>
+        <div class="user-chip">
+          <div class="avatar" id="user-avatar">P</div>
+          <div class="nav-label user-meta">
+            <div id="user-name" class="user-name">—</div>
+            <div id="user-plan" class="muted small">—</div>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <div class="main-col">
+      <header class="topbar">
+        <button id="mobile-menu" class="icon-btn only-mobile" type="button" aria-label="Abrir menu">☰</button>
+        <div class="search-box">
+          <input id="global-search" type="search" placeholder="Buscar projetos e conversas…" aria-label="Busca global">
+          <div id="search-results" class="search-results" hidden></div>
+        </div>
+        <div class="topbar-actions">
+          <span id="workspace-name" class="muted small hide-mobile"></span>
+          <button id="theme-toggle" class="icon-btn" type="button" aria-label="Alternar tema claro/escuro">◑</button>
+          <button id="btn-logout" class="btn btn-ghost" type="button">Sair</button>
+        </div>
+      </header>
+
+      <main id="content" class="content" tabindex="-1"></main>
+
+      <nav class="bottom-nav" aria-label="Navegação móvel">
+        <button data-view="home" type="button"><span>⌂</span>Início</button>
+        <button data-view="conversations" type="button"><span>◐</span>Conversas</button>
+        <button id="bottom-create" class="bottom-create" type="button" aria-label="Criar"><span>+</span>Criar</button>
+        <button data-view="projects" type="button"><span>▦</span>Projetos</button>
+        <button data-view="settings" type="button"><span>◎</span>Perfil</button>
+      </nav>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" hidden></div>
+</div>
+<script src="/app.js"></script>
+</body>
+</html>
