@@ -64,3 +64,40 @@ def user_for_token(token: str | None):
 def delete_session(token: str | None) -> None:
     if token:
         db.execute("DELETE FROM sessions WHERE token_hash = ?", (_token_hash(token),))
+
+
+RESET_TOKEN_TTL_MINUTES = 60
+
+
+def create_password_reset_token(user_id: int, ttl_minutes: int = RESET_TOKEN_TTL_MINUTES) -> str:
+    """Gera token de redefinição de uso único; no banco fica só o hash SHA-256."""
+    token = secrets.token_urlsafe(32)
+    expires = datetime.now(timezone.utc) + timedelta(minutes=ttl_minutes)
+    db.execute(
+        "INSERT INTO password_reset_tokens (token_hash, user_id, expires_at, used_at, created_at)"
+        " VALUES (?, ?, ?, NULL, ?)",
+        (_token_hash(token), user_id, expires.isoformat(), now_iso()),
+    )
+    return token
+
+
+def password_reset_user(token: str | None):
+    """Usuário dono de um token válido (não usado, não expirado), ou None."""
+    if not token:
+        return None
+    return db.query_one(
+        "SELECT u.* FROM password_reset_tokens r JOIN users u ON u.id = r.user_id"
+        " WHERE r.token_hash = ? AND r.used_at IS NULL AND r.expires_at > ?",
+        (_token_hash(token), now_iso()),
+    )
+
+
+def consume_password_reset_token(token: str) -> None:
+    db.execute(
+        "UPDATE password_reset_tokens SET used_at = ? WHERE token_hash = ?",
+        (now_iso(), _token_hash(token)),
+    )
+
+
+def delete_user_sessions(user_id: int) -> None:
+    db.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))

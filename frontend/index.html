@@ -29,10 +29,38 @@
         <label>Senha
           <input id="auth-password" type="password" autocomplete="current-password" required minlength="8" maxlength="200">
         </label>
+        <label id="field-password-confirm" hidden>Confirmar senha
+          <input id="auth-password-confirm" type="password" autocomplete="new-password" minlength="8" maxlength="200">
+        </label>
+        <label class="show-pass"><input id="auth-show-password" type="checkbox"> Mostrar senha</label>
         <p id="auth-error" class="form-error" role="alert" hidden></p>
+        <p id="auth-ok" class="form-ok" role="status" hidden></p>
         <button id="auth-submit" class="btn btn-primary btn-block" type="submit">Entrar</button>
       </form>
+      <p class="muted small">Esqueceu a senha ou não consegue entrar? Peça um link de redefinição ao suporte — ele vale por até 60 minutos e só pode ser usado uma vez.</p>
       <p class="muted small">O primeiro cadastro vira a conta proprietária (OWNER).</p>
+    </div>
+  </section>
+
+  <!-- Redefinição de senha (link de uso único) -->
+  <section id="reset-view" class="auth-view" hidden>
+    <div class="auth-card">
+      <img src="/assets/logo.svg" alt="" class="auth-logo">
+      <h1>Pandora <span>Astra</span></h1>
+      <p class="muted">Defina uma nova senha para a sua conta. Ao salvar, você entra direto.</p>
+      <form id="reset-form">
+        <label>Nova senha
+          <input id="reset-password" type="password" autocomplete="new-password" required minlength="8" maxlength="200">
+        </label>
+        <label>Confirmar nova senha
+          <input id="reset-password-confirm" type="password" autocomplete="new-password" required minlength="8" maxlength="200">
+        </label>
+        <label class="show-pass"><input id="reset-show-password" type="checkbox"> Mostrar senha</label>
+        <p id="reset-error" class="form-error" role="alert" hidden></p>
+        <p id="reset-ok" class="form-ok" role="status" hidden></p>
+        <button id="reset-submit" class="btn btn-primary btn-block" type="submit">Salvar nova senha e entrar</button>
+      </form>
+      <p class="muted small">Este link vale por até 60 minutos e só funciona uma vez. <a href="/">Voltar para entrar</a></p>
     </div>
   </section>
 

@@ -16,7 +16,7 @@ from .routers import auth, conversations, misc, projects
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = BASE_DIR / "frontend"
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -109,6 +109,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         @app.get("/", include_in_schema=False)
         def index():
+            return FileResponse(FRONTEND_DIR / "index.html")
+
+        @app.get("/redefinir-senha", include_in_schema=False)
+        def reset_password_page():
             return FileResponse(FRONTEND_DIR / "index.html")
 
         @app.get("/styles.css", include_in_schema=False)

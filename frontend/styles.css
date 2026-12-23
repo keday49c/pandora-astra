@@ -202,3 +202,7 @@ a{color:var(--cyan)}
   .hero{padding-top:22px}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
+
+.form-ok{color:#3ddc97;font-size:13px;margin:0}
+.auth-card .show-pass{display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer}
+.auth-card .show-pass input{width:auto}

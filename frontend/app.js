@@ -64,6 +64,8 @@ function setAuthMode(mode) {
   $("#tab-login").classList.toggle("active", mode === "login");
   $("#tab-register").classList.toggle("active", mode === "register");
   $("#field-name").hidden = mode === "login";
+  $("#field-password-confirm").hidden = mode === "login";
+  $("#auth-password-confirm").required = mode === "register";
   $("#auth-submit").textContent = mode === "login" ? "Entrar" : "Criar conta";
   $("#auth-password").autocomplete = mode === "login" ? "current-password" : "new-password";
   $("#auth-error").hidden = true;
@@ -71,26 +73,61 @@ function setAuthMode(mode) {
 $("#tab-login").addEventListener("click", () => setAuthMode("login"));
 $("#tab-register").addEventListener("click", () => setAuthMode("register"));
 
+let authSubmitting = false;
+$("#auth-show-password").addEventListener("change", (ev) => {
+  const type = ev.target.checked ? "text" : "password";
+  $("#auth-password").type = type;
+  $("#auth-password-confirm").type = type;
+});
 $("#auth-form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
+  if (authSubmitting) return; // duplo clique/Enter não reenvia (evita 409 após criar)
   const email = $("#auth-email").value.trim();
   const password = $("#auth-password").value;
+  const errEl = $("#auth-error");
+  const okEl = $("#auth-ok");
+  const btn = $("#auth-submit");
+  errEl.hidden = true;
+  okEl.hidden = true;
+  if (state.authMode === "register" && password !== $("#auth-password-confirm").value) {
+    errEl.textContent = "As senhas não conferem. Digite a mesma senha nos dois campos.";
+    errEl.hidden = false;
+    return;
+  }
+  authSubmitting = true;
+  btn.disabled = true;
+  btn.textContent = state.authMode === "register" ? "Criando conta…" : "Entrando…";
   try {
     if (state.authMode === "register") {
       await api("/api/v1/auth/register", {
         method: "POST",
         body: JSON.stringify({ name: $("#auth-name").value.trim(), email, password }),
       });
+      okEl.textContent = "Conta criada. Entrando…";
+      okEl.hidden = false;
     } else {
       await api("/api/v1/auth/login", {
         method: "POST", body: JSON.stringify({ email, password }),
       });
+      okEl.textContent = "Entrando…";
+      okEl.hidden = false;
     }
-    await boot();
+    if (!(await boot())) {
+      errEl.textContent = "Sua conta foi aceita, mas a sessão não foi mantida neste navegador. " +
+        "Tente entrar de novo; se continuar, peça um link de redefinição de senha ao suporte.";
+      errEl.hidden = false;
+    }
   } catch (err) {
-    const el = $("#auth-error");
-    el.textContent = err.message;
-    el.hidden = false;
+    // Cadastro repetido (ex.: duplo envio) com sessão já válida: entra direto.
+    if (state.authMode === "register" && err.status === 409 && (await boot())) return;
+    errEl.textContent = err.status === 409
+      ? "Já existe conta com este e-mail. Use a aba Entrar com a sua senha — ou peça um link de redefinição ao suporte."
+      : err.message;
+    errEl.hidden = false;
+  } finally {
+    authSubmitting = false;
+    btn.disabled = false;
+    btn.textContent = state.authMode === "login" ? "Entrar" : "Criar conta";
   }
 });
 
@@ -731,10 +768,12 @@ async function boot() {
     state.workspace = me.workspace;
   } catch {
     $("#auth-view").hidden = false;
+    $("#reset-view").hidden = true;
     $("#shell").hidden = true;
-    return;
+    return false;
   }
   $("#auth-view").hidden = true;
+  $("#reset-view").hidden = true;
   $("#shell").hidden = false;
   $("#user-name").textContent = state.user.name;
   $("#user-plan").textContent = "Plano " + state.user.plan_id +
@@ -744,5 +783,75 @@ async function boot() {
   state.provider = await api("/api/v1/providers/status").catch(() => null);
   updateProviderChip();
   navigate("home");
+  return true;
 }
-boot();
+
+/* ---------- Redefinição de senha (link de uso único) ---------- */
+let resetSubmitting = false;
+$("#reset-show-password").addEventListener("change", (ev) => {
+  const type = ev.target.checked ? "text" : "password";
+  $("#reset-password").type = type;
+  $("#reset-password-confirm").type = type;
+});
+$("#reset-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  if (resetSubmitting) return;
+  const token = new URLSearchParams(location.search).get("token") || "";
+  const password = $("#reset-password").value;
+  const errEl = $("#reset-error");
+  const okEl = $("#reset-ok");
+  const btn = $("#reset-submit");
+  errEl.hidden = true;
+  okEl.hidden = true;
+  if (password !== $("#reset-password-confirm").value) {
+    errEl.textContent = "As senhas não conferem. Digite a mesma senha nos dois campos.";
+    errEl.hidden = false;
+    return;
+  }
+  resetSubmitting = true;
+  btn.disabled = true;
+  btn.textContent = "Salvando…";
+  try {
+    await api("/api/v1/auth/reset-password", {
+      method: "POST", body: JSON.stringify({ token, password }),
+    });
+    okEl.textContent = "Senha redefinida. Entrando…";
+    okEl.hidden = false;
+    history.replaceState(null, "", "/"); // tira o token da barra de endereço
+    if (!(await boot())) location.href = "/";
+  } catch (err) {
+    errEl.textContent = err.message;
+    errEl.hidden = false;
+    resetSubmitting = false;
+    btn.disabled = false;
+    btn.textContent = "Salvar nova senha e entrar";
+  }
+});
+async function initReset() {
+  const token = new URLSearchParams(location.search).get("token") || "";
+  $("#auth-view").hidden = true;
+  $("#shell").hidden = true;
+  $("#reset-view").hidden = false;
+  if (!token) {
+    const errEl = $("#reset-error");
+    errEl.textContent = "Link incompleto. Peça um novo link de redefinição ao suporte.";
+    errEl.hidden = false;
+    $("#reset-submit").disabled = true;
+    return;
+  }
+  try {
+    await api("/api/v1/auth/reset-password/check", {
+      method: "POST", body: JSON.stringify({ token }),
+    });
+  } catch (err) {
+    const errEl = $("#reset-error");
+    errEl.textContent = err.message;
+    errEl.hidden = false;
+    $("#reset-submit").disabled = true;
+  }
+}
+if (location.pathname === "/redefinir-senha") {
+  initReset();
+} else {
+  boot();
+}
