@@ -156,5 +156,9 @@ Atualizado em 2026-12-23. **No ar em https://astra.lamayoai.com** (HTTPS válido
   só mudança real. MP segue aguardando aplicação própria do David;
   Stripe webhook: leitura mostrou 12 endpoints live (não 16) — tentar
   criar sem apagar nada; candidatos disabled listados no relatório.
-- Imagem: avaliação em andamento (Azure vs GPU A10 local); botão segue
-  "em breve" honesto até prova real e decisão de custo do David.
+- Imagem: SDXL local na A10 PROVADO (F:\PandoraAstra\image-probe,
+  1024x1024, load 7,3s + geração 9,4s, pico VRAM 10,73 GB, custo
+  marginal ~R$0); Azure sem deployment de imagem (FLUX/DALL·E
+  ~R$0,23-0,25/img exigiriam gasto novo). Botão segue "em breve" até
+  David mandar ativar a via local. Cron de prova executou com sucesso:
+  0 assinaturas no app e 0 nos preços Astra no Stripe, nada aplicado.
