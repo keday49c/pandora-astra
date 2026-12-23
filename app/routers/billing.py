@@ -9,6 +9,9 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import os
+import re
+from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
@@ -150,6 +153,57 @@ async def mercadopago_webhook(request: Request):
     )
     return {"received": True, "duplicate": False,
             "confirmed": bool(result.get("confirmed"))}
+
+
+class WebhookSecretIn(BaseModel):
+    # Vazio quando a chave vem no header Authorization: Bearer (conector
+    # do cofre da Muse injeta a credencial nesse header).
+    secret: str = ""
+
+
+@router.post("/api/v1/admin/webhook-secret/mercadopago")
+def set_mercadopago_webhook_secret(payload: WebhookSecretIn, request: Request):
+    """Grava a chave secreta do webhook MP no .env da VM, sem logar o valor.
+
+    Rota de bootstrap para a chave chegar do cofre da Muse (conector
+    custom.mercadopago-pandora-astra-webhook, bearer) sem passar pelo chat:
+    - Se ainda NÃO há segredo configurado, aceita a primeira gravação
+      (formato validado) e trava em seguida.
+    - Se já há segredo, rotação exige o token de reconciliação no header
+      X-Reconcile-Token (só existe no .env da VM).
+    O valor nunca aparece em log, resposta ou erro. A validação de
+    assinatura passa a valer na hora (settings em memória) e persiste no
+    .env para os próximos restarts. Webhook continua sendo só dica:
+    entitlement só após confirmação por API.
+    """
+    settings = get_settings(request)
+    secret = (payload.secret or "").strip()
+    if not secret:
+        auth = request.headers.get("authorization", "")
+        if auth.lower().startswith("bearer "):
+            secret = auth[7:].strip()
+    if not re.fullmatch(r"[A-Za-z0-9_\-\.]{16,256}", secret):
+        raise HTTPException(status_code=422, detail="Formato de chave inválido.")
+    if settings.mercadopago_webhook_secret:
+        token = request.headers.get("x-reconcile-token", "")
+        if not (settings.billing_reconcile_token and hmac.compare_digest(
+                token, settings.billing_reconcile_token)):
+            raise HTTPException(
+                status_code=409,
+                detail="Chave já configurada; rotação exige token interno.")
+    env_path = Path(os.environ.get("PANDORA_ENV_FILE", ".env"))
+    lines = []
+    if env_path.is_file():
+        lines = [ln for ln in env_path.read_text(encoding="utf-8").splitlines()
+                 if not ln.startswith("MERCADOPAGO_WEBHOOK_SECRET=")]
+    lines.append(f"MERCADOPAGO_WEBHOOK_SECRET={secret}")
+    tmp = env_path.with_suffix(".env.tmp")
+    tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    tmp.replace(env_path)
+    os.environ["MERCADOPAGO_WEBHOOK_SECRET"] = secret
+    object.__setattr__(settings, "mercadopago_webhook_secret", secret)
+    return {"configured": True, "provider": "mercadopago",
+            "signature_validation": "active"}
 
 
 class ReconcileIn(BaseModel):
