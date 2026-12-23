@@ -28,7 +28,11 @@ CREATE TABLE IF NOT EXISTS users (
     name TEXT NOT NULL,
     password_hash TEXT NOT NULL,
     role TEXT NOT NULL DEFAULT 'USER',
-    plan_id TEXT NOT NULL DEFAULT 'starter' REFERENCES plans(id),
+    plan_id TEXT NOT NULL DEFAULT 'free' REFERENCES plans(id),
+    blocked INTEGER NOT NULL DEFAULT 0,
+    blocked_reason TEXT NOT NULL DEFAULT '',
+    terms_accepted_at TEXT,
+    terms_version TEXT,
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS workspaces (
@@ -115,6 +119,33 @@ CREATE TABLE IF NOT EXISTS app_state (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS admin_audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    admin_user_id INTEGER NOT NULL REFERENCES users(id),
+    action TEXT NOT NULL,
+    target_type TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit(created_at);
+CREATE TABLE IF NOT EXISTS support_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    protocol TEXT NOT NULL UNIQUE,
+    user_id INTEGER REFERENCES users(id),
+    kind TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    message TEXT NOT NULL,
+    contact_email TEXT NOT NULL,
+    contact_name TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'new',
+    admin_reply TEXT NOT NULL DEFAULT '',
+    email_notification_status TEXT NOT NULL DEFAULT 'pending',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    replied_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_support_status ON support_messages(status, created_at);
 CREATE TABLE IF NOT EXISTS artifacts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     workspace_id INTEGER NOT NULL REFERENCES workspaces(id),
@@ -242,6 +273,15 @@ _ADDED_COLUMNS = {
     "messages": [
         ("mode", "TEXT"),
     ],
+    "users": [
+        ("blocked", "INTEGER NOT NULL DEFAULT 0"),
+        ("blocked_reason", "TEXT NOT NULL DEFAULT ''"),
+        ("terms_accepted_at", "TEXT"),
+        ("terms_version", "TEXT"),
+    ],
+    "plans": [
+        ("price_usd_cents", "INTEGER"),
+    ],
     "projects": [
         ("kind", "TEXT NOT NULL DEFAULT 'project'"),
         ("generation_source", "TEXT"),
@@ -266,13 +306,18 @@ def _migrate(conn: sqlite3.Connection) -> None:
             if name not in existing:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
 
-# Planos (seção 67 do plano). Preço = NULL: ainda não ativado pelo dono.
+# Planos e cotas (preços aprovados pelo David em 2026-12-23).
+# REGRA ABSOLUTA: plano pago só libera com pagamento confirmado por API
+# (MP/Stripe). Cadastro novo e quem não pagou/cancelou fica no FREE,
+# com cota bem limitada só para teste: 5 mensagens de IA/dia (chat e
+# gerações contam na mesma cota), 1 projeto, 20 MB.
 PLANS = [
-    ("starter", "Pandora Starter", 20, 3, 100 * 1024 * 1024, None),
-    ("creator", "Pandora Creator", 100, 15, 1024 * 1024 * 1024, None),
-    ("pro", "Pandora Pro", 300, 50, 5 * 1024 * 1024 * 1024, None),
-    ("ultra", "Pandora Ultra", 1000, 200, 25 * 1024 * 1024 * 1024, None),
-    ("business", "Pandora Business", 3000, 1000, 100 * 1024 * 1024 * 1024, None),
+    ("free", "Pandora Free", 5, 1, 20 * 1024 * 1024, 0, 0),
+    ("starter", "Pandora Starter", 20, 3, 100 * 1024 * 1024, 1990, 490),
+    ("creator", "Pandora Creator", 100, 15, 1024 * 1024 * 1024, 4990, 990),
+    ("pro", "Pandora Pro", 300, 50, 5 * 1024 * 1024 * 1024, 9990, 1990),
+    ("ultra", "Pandora Ultra", 1000, 200, 25 * 1024 * 1024 * 1024, 19990, 3990),
+    ("business", "Pandora Business", 3000, 1000, 100 * 1024 * 1024 * 1024, 49990, 9990),
 ]
 
 
@@ -285,12 +330,34 @@ def init_db(db_path: Path) -> sqlite3.Connection:
     conn.execute("PRAGMA foreign_keys=ON")
     conn.executescript(SCHEMA)
     _migrate(conn)
+    # Seed sem sobrescrever: preços/cotas editados no painel admin persistem.
     conn.executemany(
         "INSERT OR IGNORE INTO plans"
-        " (id, name, daily_ai_messages, max_projects, storage_bytes, price_brl_cents)"
-        " VALUES (?, ?, ?, ?, ?, ?)",
+        " (id, name, daily_ai_messages, max_projects, storage_bytes,"
+        "  price_brl_cents, price_usd_cents)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?)",
         PLANS,
     )
+    for plan in PLANS:
+        conn.execute(
+            "UPDATE plans SET price_usd_cents=? WHERE id=? AND price_usd_cents IS NULL",
+            (plan[6], plan[0]),
+        )
+    # Migração Free: quem não tem assinatura paga CONFIRMADA (status ativo
+    # na tabela subscriptions, gravada só após confirmação por API) volta
+    # para o Free, sem perder projetos/conversas. OWNER mantém o papel
+    # administrativo; o plano exibido é honesto (Free se não pagou).
+    has_subs = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='subscriptions'"
+    ).fetchone()
+    if has_subs:
+        conn.execute(
+            "UPDATE users SET plan_id='free' WHERE plan_id != 'free' AND id NOT IN"
+            " (SELECT user_id FROM subscriptions WHERE status IN"
+            "  ('active','trialing','authorized','approved','paid'))"
+        )
+    else:
+        conn.execute("UPDATE users SET plan_id='free' WHERE plan_id != 'free'")
     conn.commit()
     with _lock:
         _conn = conn
