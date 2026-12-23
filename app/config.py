@@ -44,6 +44,23 @@ class Settings:
     stripe_secret_key: str
     # Somente para testes/ajuste operacional: sobrescreve a cota diária de IA.
     daily_ai_override: int | None
+    # Limite de caracteres extraídos de anexos de texto enviados ao modelo.
+    attachment_text_chars: int = 20000
+    # Billing Pandora Astra: segredos só via ambiente protegido da VM
+    # (fora do repo). Sem segredo configurado, webhook é só dica registrada
+    # e nenhum entitlement é aplicado sem confirmação por API/reconciliação.
+    stripe_webhook_secret: str = ""
+    mercadopago_webhook_secret: str = ""
+    # Token interno da reconciliação (Muse confirma via conector e empurra
+    # o fato confirmado). Vazio = endpoint aceita só sessão OWNER.
+    billing_reconcile_token: str = ""
+    public_base_url: str = "https://astra.lamayoai.com"
+    # Deployment Azure de imagem (ainda NÃO provado/homologado: a rota de
+    # imagem responde 503 honesto até existir prova real — ver builder).
+    azure_image_deployment: str = ""
+    # Agendador de automações (ligado em produção via env; testes desligam
+    # porque constroem Settings direto, sem passar por load_settings).
+    automation_scheduler: bool = False
 
     @property
     def db_path(self) -> Path:
@@ -81,4 +98,21 @@ def load_settings() -> Settings:
         mercadopago_token=os.environ.get("MERCADOPAGO_ACCESS_TOKEN", "").strip(),
         stripe_secret_key=os.environ.get("STRIPE_SECRET_KEY", "").strip(),
         daily_ai_override=int(override_raw) if override_raw else None,
+        attachment_text_chars=int(
+            os.environ.get("PANDORA_ATTACHMENT_TEXT_CHARS", "20000")
+        ),
+        azure_image_deployment=os.environ.get(
+            "AZURE_IMAGE_DEPLOYMENT", ""
+        ).strip(),
+        automation_scheduler=_env_bool("PANDORA_AUTOMATION_SCHEDULER", True),
+        stripe_webhook_secret=os.environ.get("STRIPE_WEBHOOK_SECRET", "").strip(),
+        mercadopago_webhook_secret=os.environ.get(
+            "MERCADOPAGO_WEBHOOK_SECRET", ""
+        ).strip(),
+        billing_reconcile_token=os.environ.get(
+            "PANDORA_BILLING_RECONCILE_TOKEN", ""
+        ).strip(),
+        public_base_url=os.environ.get(
+            "PANDORA_PUBLIC_BASE_URL", "https://astra.lamayoai.com"
+        ).strip().rstrip("/"),
     )

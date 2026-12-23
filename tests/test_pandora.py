@@ -135,19 +135,24 @@ def test_provider_status_not_configured(owner):
     assert status["status"] == "not_configured"
     assert status["deployment"] is None
     assert status["auth_mode"] is None
-    assert "key" not in str(status).lower() or "api_key" not in str(status)
+    # Nenhum valor de segredo vaza: só flags booleanas *_configured.
+    for key, value in status["billing"].items():
+        if key.endswith("_configured"):
+            assert isinstance(value, bool), key
 
 
 def test_planos_sem_preco_e_billing_desabilitado(owner):
     data = owner.get("/api/v1/plans").json()
     assert [p["id"] for p in data["plans"]] == [
         "starter", "creator", "pro", "ultra", "business"]
-    assert all(p["price_brl_cents"] is None for p in data["plans"])
-    assert data["billing"]["prices_active"] is False
+    # Preços aprovados pelo David em 2026-12-23 13:27 -03.
+    assert [p["price_brl_cents"] for p in data["plans"]] == [
+        1990, 4990, 9990, 19990, 49990]
+    assert data["billing"]["prices_active"] is True
     checkout = owner.post("/api/v1/billing/checkout",
                           json={"plan_id": "creator", "provider": "mercadopago"})
     assert checkout.status_code == 503
-    assert "configuração" in checkout.json()["error"]["message"]
+    assert "configuração" in checkout.json()["error"]["message"].lower()
 
 
 def test_cota_diaria_bloqueia_com_429(tmp_path):
@@ -168,9 +173,11 @@ def test_chat_streaming_ledger_e_cota(tmp_path, monkeypatch):
     """Provedor substituído SOMENTE no teste (dublê), para validar SSE+ledger+cota."""
     from app.services import ai as ai_service
 
-    async def fake_stream(settings, history):
+    async def fake_stream(settings, history, *, mode="balanced", on_usage=None):
         for delta in ["Olá", ", ", "mundo!"]:
             yield delta
+        if on_usage is not None:
+            on_usage(None)  # dublê sem usage: ledger deve registrar null
 
     monkeypatch.setattr(ai_service, "stream_chat", fake_stream)
     settings = make_settings(
@@ -192,7 +199,11 @@ def test_chat_streaming_ledger_e_cota(tmp_path, monkeypatch):
             **detail["messages"][-1], "role": "assistant", "content": "Olá, mundo!"}
         usage = c.get("/api/v1/usage").json()
         assert usage["ai_messages_today"] == 1
-        assert usage["ledger"][0]["kind"] == "ai_message"
+        kinds = [entry["kind"] for entry in usage["ledger"]]
+        assert "ai_message" in kinds and "ai_usage" in kinds
+        # Dublê não emitiu usage: registrado como null, nunca inventado
+        assert usage["tokens"]["total_tokens"] == 0
+        assert usage["tokens"]["responses_without_usage"] == 1
         # Segunda mensagem estoura a cota de 1/dia
         resp2 = c.post(f"/api/v1/chat/conversations/{conv['id']}/stream",
                        json={"content": "De novo"})

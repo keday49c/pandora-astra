@@ -11,11 +11,13 @@ from ..deps import current_user, get_settings, workspace_of
 from ..security import now_iso
 from ..services import ai as ai_service
 from ..services import billing as billing_service
+from ..services import governor
 from ..services.quotas import (
     ai_used_today,
     daily_ai_limit,
     plan_for_user,
     storage_used_bytes,
+    token_totals,
 )
 
 router = APIRouter(prefix="/api/v1", tags=["misc"])
@@ -60,7 +62,30 @@ def usage(request: Request):
         "storage_used_bytes": storage_used_bytes(user["id"]),
         "storage_limit_bytes": plan["storage_bytes"],
         "conversations": conversations,
+        "tokens": token_totals(user["id"]),
         "ledger": [dict(r) for r in ledger],
+    }
+
+
+@router.get("/models")
+def list_models(request: Request):
+    """Implantação configurada (ou não configurada, honesto) e modos."""
+    current_user(request)
+    settings = get_settings(request)
+    return {
+        "provider": "azure_openai",
+        "configured": settings.ai_configured,
+        "deployment": settings.azure_deployment or None,
+        "default_mode": ai_service.DEFAULT_MODE,
+        "modes": [
+            {
+                "id": mode_id,
+                "name": spec["name"],
+                "description": spec["description"],
+                "max_output_tokens": spec["max_output_tokens"],
+            }
+            for mode_id, spec in ai_service.MODES.items()
+        ],
     }
 
 
@@ -72,6 +97,15 @@ def list_jobs(request: Request):
         (user["id"],),
     )
     return {"jobs": [dict(r) for r in rows]}
+
+
+@router.get("/admin/resources")
+def admin_resources(request: Request):
+    """Monitor de recursos reais da máquina (somente OWNER)."""
+    user = current_user(request)
+    if user["role"] != "OWNER":
+        raise HTTPException(status_code=403, detail="Somente o proprietário.")
+    return governor.measure(get_settings(request).data_dir)
 
 
 @router.get("/providers/status")

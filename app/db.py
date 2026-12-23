@@ -49,6 +49,13 @@ CREATE TABLE IF NOT EXISTS sessions (
     expires_at TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS password_reset_tokens (
+    token_hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    expires_at TEXT NOT NULL,
+    used_at TEXT,
+    created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS projects (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     workspace_id INTEGER NOT NULL REFERENCES workspaces(id),
@@ -108,13 +115,146 @@ CREATE TABLE IF NOT EXISTS app_state (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS artifacts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    workspace_id INTEGER NOT NULL REFERENCES workspaces(id),
+    owner_id INTEGER NOT NULL REFERENCES users(id),
+    project_id INTEGER REFERENCES projects(id),
+    conversation_id INTEGER REFERENCES conversations(id),
+    type TEXT NOT NULL DEFAULT 'document',
+    name TEXT NOT NULL,
+    content TEXT,
+    storage_path TEXT,
+    version INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS artifact_versions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    artifact_id INTEGER NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    type TEXT NOT NULL,
+    content TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS project_checkpoints (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    owner_id INTEGER NOT NULL REFERENCES users(id),
+    name TEXT NOT NULL,
+    message TEXT NOT NULL DEFAULT '',
+    storage_path TEXT NOT NULL,
+    file_count INTEGER NOT NULL DEFAULT 0,
+    total_bytes INTEGER NOT NULL DEFAULT 0,
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    manifest TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS file_versions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    file_id INTEGER NOT NULL,
+    path TEXT NOT NULL,
+    content TEXT,
+    storage_path TEXT,
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS attachments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    workspace_id INTEGER NOT NULL REFERENCES workspaces(id),
+    owner_id INTEGER NOT NULL REFERENCES users(id),
+    filename TEXT NOT NULL,
+    content_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    storage_path TEXT NOT NULL,
+    extracted_text TEXT,
+    extracted_truncated INTEGER NOT NULL DEFAULT 0,
+    consumed_at TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS memories (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    workspace_id INTEGER NOT NULL REFERENCES workspaces(id),
+    owner_id INTEGER NOT NULL REFERENCES users(id),
+    content TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS idx_projects_owner ON projects(owner_id, updated_at);
 CREATE INDEX IF NOT EXISTS idx_files_project ON project_files(project_id);
 CREATE INDEX IF NOT EXISTS idx_conversations_owner ON conversations(owner_id, updated_at);
 CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages(conversation_id, id);
 CREATE INDEX IF NOT EXISTS idx_usage_user_day ON usage_ledger(user_id, kind, created_at);
 CREATE INDEX IF NOT EXISTS idx_jobs_user ON jobs(user_id, id);
+CREATE INDEX IF NOT EXISTS idx_artifacts_owner ON artifacts(owner_id, updated_at);
+CREATE INDEX IF NOT EXISTS idx_artifact_versions ON artifact_versions(artifact_id, version);
+CREATE INDEX IF NOT EXISTS idx_checkpoints_project ON project_checkpoints(project_id, id);
+CREATE INDEX IF NOT EXISTS idx_file_versions ON file_versions(project_id, file_id, id);
+CREATE INDEX IF NOT EXISTS idx_attachments_conversation ON attachments(conversation_id, id);
+CREATE INDEX IF NOT EXISTS idx_memories_owner ON memories(owner_id, enabled, id);
+CREATE TABLE IF NOT EXISTS automations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    workspace_id INTEGER NOT NULL REFERENCES workspaces(id),
+    owner_id INTEGER NOT NULL REFERENCES users(id),
+    project_id INTEGER REFERENCES projects(id),
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'document_summary',
+    source_path TEXT,
+    artifact_id INTEGER REFERENCES artifacts(id),
+    instruction TEXT NOT NULL DEFAULT '',
+    schedule TEXT NOT NULL DEFAULT 'manual',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    next_run_at TEXT,
+    last_run_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS automation_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    automation_id INTEGER NOT NULL REFERENCES automations(id) ON DELETE CASCADE,
+    owner_id INTEGER NOT NULL REFERENCES users(id),
+    job_id INTEGER,
+    status TEXT NOT NULL DEFAULT 'running',
+    trigger TEXT NOT NULL DEFAULT 'manual',
+    source TEXT NOT NULL DEFAULT 'extractive',
+    result_text TEXT NOT NULL DEFAULT '',
+    result_artifact_id INTEGER REFERENCES artifacts(id),
+    error TEXT NOT NULL DEFAULT '',
+    started_at TEXT NOT NULL,
+    finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_automations_owner ON automations(owner_id, id);
+CREATE INDEX IF NOT EXISTS idx_automations_due ON automations(enabled, next_run_at);
+CREATE INDEX IF NOT EXISTS idx_automation_runs ON automation_runs(automation_id, id);
 """
+
+# Colunas adicionadas em versões posteriores a tabelas já existentes em
+# produção: migração aditiva e idempotente (nunca remove nem altera dados).
+_ADDED_COLUMNS = {
+    "conversations": [
+        ("archived", "INTEGER NOT NULL DEFAULT 0"),
+        ("mode", "TEXT NOT NULL DEFAULT 'balanced'"),
+    ],
+    "messages": [
+        ("mode", "TEXT"),
+    ],
+    "projects": [
+        ("kind", "TEXT NOT NULL DEFAULT 'project'"),
+        ("generation_source", "TEXT"),
+    ],
+}
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    for table, columns in _ADDED_COLUMNS.items():
+        existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+        for name, definition in columns:
+            if name not in existing:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
 
 # Planos (seção 67 do plano). Preço = NULL: ainda não ativado pelo dono.
 PLANS = [
@@ -134,6 +274,7 @@ def init_db(db_path: Path) -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
     conn.executescript(SCHEMA)
+    _migrate(conn)
     conn.executemany(
         "INSERT OR IGNORE INTO plans"
         " (id, name, daily_ai_messages, max_projects, storage_bytes, price_brl_cents)"

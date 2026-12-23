@@ -1,0 +1,194 @@
+"""Rotas de billing Pandora Astra: planos, checkout, webhooks, reconciliação.
+
+Webhook é dica: registra idempotente, verifica assinatura quando o segredo
+está configurado e só aplica entitlement após confirmação por API do
+provedor ou reconciliação externa verificada (token interno/OWNER).
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel
+
+from .. import db
+from ..deps import current_user, get_settings
+from ..services import billing as billing_service
+
+router = APIRouter(tags=["billing"])
+
+
+@router.get("/api/v1/billing/plans")
+def billing_plans(request: Request):
+    """Catálogo público de planos/preços para o frontend (sem segredos)."""
+    settings = get_settings(request)
+    billing_service.ensure_tables()
+    return {
+        "plans": billing_service.plans_catalog(settings),
+        "billing": billing_service.billing_status(settings),
+    }
+
+
+class CheckoutIn(BaseModel):
+    plan_id: str
+
+
+@router.post("/api/v1/billing/checkout/{provider}")
+async def billing_checkout_provider(provider: str, payload: CheckoutIn,
+                                    request: Request):
+    user = current_user(request)
+    settings = get_settings(request)
+    plan_row = db.query_one("SELECT * FROM plans WHERE id = ?", (payload.plan_id,))
+    if plan_row is None or payload.plan_id not in billing_service.PLAN_CATALOG:
+        raise HTTPException(status_code=404, detail="Plano não encontrado.")
+    plan = dict(plan_row)
+    try:
+        if provider == "stripe":
+            return await billing_service.create_stripe_checkout(
+                settings, plan, user["email"],
+                str(request.base_url).rstrip("/"), user_id=int(user["id"]),
+            )
+        if provider == "mercadopago":
+            return await billing_service.create_mercadopago_preference(
+                settings, plan, user["email"], user_id=int(user["id"]),
+            )
+    except billing_service.BillingNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    raise HTTPException(status_code=422, detail="Provedor de pagamento inválido.")
+
+
+@router.get("/api/v1/billing/subscription")
+def billing_subscription(request: Request):
+    user = current_user(request)
+    billing_service.ensure_tables()
+    rows = db.query_all(
+        "SELECT provider, external_id, plan_id, status, current_period_end,"
+        " updated_at FROM subscriptions WHERE user_id = ? ORDER BY id DESC",
+        (user["id"],),
+    )
+    return {
+        "plan_id": user["plan_id"],
+        "subscriptions": [dict(r) for r in rows],
+        "billing": billing_service.billing_status(get_settings(request)),
+    }
+
+
+@router.post("/api/v1/webhooks/stripe")
+async def stripe_webhook(request: Request):
+    settings = get_settings(request)
+    body = await request.body()
+    try:
+        event = json.loads(body or b"{}")
+    except json.JSONDecodeError:
+        raise HTTPException(status_code=400, detail="Payload inválido.")
+    signature_valid: bool | None = None
+    if settings.stripe_webhook_secret:
+        signature_valid = billing_service.verify_stripe_signature(
+            settings.stripe_webhook_secret,
+            request.headers.get("stripe-signature"), body,
+        )
+        if not signature_valid:
+            billing_service.record_event(
+                "stripe", str(event.get("id") or hashlib.sha256(body).hexdigest()),
+                str(event.get("type") or ""), event, False,
+            )
+            raise HTTPException(status_code=400, detail="Assinatura inválida.")
+    event_id = str(event.get("id") or hashlib.sha256(body).hexdigest())
+    is_new, row_id = billing_service.record_event(
+        "stripe", event_id, str(event.get("type") or ""), event, signature_valid,
+    )
+    if not is_new:
+        return {"received": True, "duplicate": True}
+    result = await billing_service.confirm_stripe_event(settings, event)
+    billing_service.mark_event(
+        row_id,
+        "confirmed" if result.get("confirmed") else "pending_reconciliation",
+        json.dumps(result, ensure_ascii=False),
+    )
+    return {"received": True, "duplicate": False,
+            "confirmed": bool(result.get("confirmed"))}
+
+
+@router.post("/api/v1/webhooks/mercadopago")
+async def mercadopago_webhook(request: Request):
+    settings = get_settings(request)
+    body = await request.body()
+    try:
+        payload = json.loads(body or b"{}")
+    except json.JSONDecodeError:
+        payload = {}
+    data_id = (
+        request.query_params.get("data.id")
+        or str((payload.get("data") or {}).get("id") or "")
+        or None
+    )
+    signature_valid: bool | None = None
+    if settings.mercadopago_webhook_secret:
+        signature_valid = billing_service.verify_mercadopago_signature(
+            settings.mercadopago_webhook_secret,
+            request.headers.get("x-signature"),
+            request.headers.get("x-request-id"), data_id,
+        )
+        if not signature_valid:
+            raise HTTPException(status_code=400, detail="Assinatura inválida.")
+    topic = str(payload.get("type") or payload.get("topic")
+                or request.query_params.get("type") or "")
+    event_id = str(payload.get("id") or f"{topic}:{data_id}:"
+                   f"{hashlib.sha256(body).hexdigest()[:16]}")
+    is_new, row_id = billing_service.record_event(
+        "mercadopago", event_id, topic, payload, signature_valid,
+    )
+    if not is_new:
+        return {"received": True, "duplicate": True}
+    result = await billing_service.confirm_mercadopago_event(settings, payload)
+    billing_service.mark_event(
+        row_id,
+        "confirmed" if result.get("confirmed") else "pending_reconciliation",
+        json.dumps(result, ensure_ascii=False),
+    )
+    return {"received": True, "duplicate": False,
+            "confirmed": bool(result.get("confirmed"))}
+
+
+class ReconcileIn(BaseModel):
+    provider: str  # "stripe" | "mercadopago"
+    external_id: str
+    plan_id: str
+    status: str
+    user_id: int | None = None
+    email: str | None = None
+    current_period_end: str | None = None
+
+
+@router.post("/api/v1/billing/reconcile")
+def billing_reconcile(payload: ReconcileIn, request: Request):
+    """Entitlement a partir de fato JÁ confirmado por API fora do app.
+
+    Quem chama (reconciliação Muse via conector Stripe/MP) verificou o
+    pagamento/assinatura na API do provedor; aqui só aceita token interno
+    configurado ou sessão OWNER. Idempotente por (provider, external_id).
+    """
+    settings = get_settings(request)
+    token = request.headers.get("x-billing-token") or ""
+    authorized = bool(
+        settings.billing_reconcile_token
+        and hmac.compare_digest(token, settings.billing_reconcile_token)
+    )
+    if not authorized:
+        user = current_user(request)  # 401 se sem sessão
+        if user["role"] != "OWNER":
+            raise HTTPException(
+                status_code=403,
+                detail="Reconciliação exige token interno ou proprietário.",
+            )
+    if payload.provider not in ("stripe", "mercadopago"):
+        raise HTTPException(status_code=422, detail="Provedor inválido.")
+    result = billing_service.apply_confirmed_subscription(
+        provider=payload.provider, external_id=payload.external_id,
+        plan_id=payload.plan_id, status=payload.status,
+        user_id=payload.user_id, email=payload.email,
+        current_period_end=payload.current_period_end,
+    )
+    return {"reconciled": True, **result}

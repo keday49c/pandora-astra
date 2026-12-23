@@ -10,10 +10,13 @@ from .. import db
 from ..deps import current_user, get_settings, public_user, workspace_of
 from ..security import (
     SESSION_COOKIE,
+    consume_password_reset_token,
     create_session,
     delete_session,
+    delete_user_sessions,
     hash_password,
     now_iso,
+    password_reset_user,
     verify_password,
 )
 
@@ -84,6 +87,48 @@ def login(payload: LoginIn, request: Request, response: Response):
     token = create_session(user["id"], get_settings(request).session_ttl_hours)
     _set_cookie(response, request, token)
     return {"user": public_user(user), "workspace_id": workspace_of(user)}
+
+
+class ResetCheckIn(BaseModel):
+    token: str = Field(min_length=10, max_length=200)
+
+
+class ResetPasswordIn(BaseModel):
+    token: str = Field(min_length=10, max_length=200)
+    password: str = Field(min_length=8, max_length=200)
+
+
+@router.post("/reset-password/check")
+def reset_password_check(payload: ResetCheckIn):
+    """Valida o link sem consumi-lo (a tela chama antes de mostrar o formulário)."""
+    if password_reset_user(payload.token) is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Link de redefinição inválido, expirado ou já utilizado. Peça um novo link.",
+        )
+    return {"valid": True}
+
+
+@router.post("/reset-password")
+def reset_password(payload: ResetPasswordIn, request: Request, response: Response):
+    """Define nova senha com token de uso único, invalida sessões antigas e entra direto."""
+    user = password_reset_user(payload.token)
+    if user is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Link de redefinição inválido, expirado ou já utilizado. Peça um novo link.",
+        )
+    db.execute(
+        "UPDATE users SET password_hash = ? WHERE id = ?",
+        (hash_password(payload.password), user["id"]),
+    )
+    consume_password_reset_token(payload.token)
+    delete_user_sessions(user["id"])
+    settings = get_settings(request)
+    token = create_session(user["id"], settings.session_ttl_hours)
+    _set_cookie(response, request, token)
+    fresh = db.query_one("SELECT * FROM users WHERE id = ?", (user["id"],))
+    return {"user": public_user(fresh), "workspace_id": workspace_of(fresh)}
 
 
 @router.post("/logout")

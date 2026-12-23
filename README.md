@@ -3,8 +3,12 @@
 Plataforma de criação com IA do David — fatia vertical **v0.1 (Foundation) + v0.2 (Intelligence)**,
 conforme o plano `PLANO-PANDORA-ASTRA-20261223.txt` (seções 06–08, 25–26, 63–64, 67, 76, 82–84).
 
-Projeto **separado** de Gaia/Shezeni: interface, dados e chaves próprios. Domínio previsto:
-`astra.lamayoai.com` (confirmado pelo dono em 2026-12-23; DNS/deploy são etapa do coordenador).
+Projeto **separado** de Gaia/Shezeni: interface, dados e chaves próprios. **No ar em
+https://astra.lamayoai.com** desde 2026-12-23 (VM Azure `vm-a10-david`,
+`F:\PandoraAstra`, 127.0.0.1:8810 atrás do Caddy existente; banco de produção
+vazio — 1º cadastro = OWNER do David, homologação visual pendente).
+v0.3 Creator está **em construção** (ainda não pronto). Estado detalhado em
+`STATUS.md` / `PROJECT_STATE.json`.
 
 ## O que funciona nesta entrega
 
@@ -17,13 +21,19 @@ Projeto **separado** de Gaia/Shezeni: interface, dados e chaves próprios. Domí
   upload com limite configurável, download ZIP real.
 - Conversas persistentes com histórico após relogar.
 - Chat IA via **Azure OpenAI Responses API** com streaming SSE, configurável por
-  ambiente (chave ou identidade gerenciada/IMDS). Sem configuração: status honesto
-  "IA não configurada", mensagem salva, erro claro — **nunca resposta simulada**.
+  ambiente (chave ou identidade gerenciada/IMDS). Em produção: GPT-6.3 Astra
+  (deployment `gpt-6.3-astra` em `pandora-astra-australiaeast`) via identidade
+  gerenciada da VM, sem chave — chamada real provada em 2026-12-23 (gap: usage/
+  tokens ainda não capturados, correção na v0.3 em construção). Sem configuração:
+  status honesto "IA não configurada", mensagem salva, erro claro — **nunca
+  resposta simulada**.
 - Planos starter/creator/pro/ultra/business com cotas por usuário/plano aplicadas
   no backend (429 em PT-BR) e **usage_ledger**; painel Consumo com números reais.
-  Preços **não ativados** ("a definir"); botões de assinatura desabilitados com nota
-  "pagamento em configuração"; adaptadores Mercado Pago/Stripe prontos em
-  `app/services/billing.py` (só agem com env + preço definidos).
+  Preços **propostos, não aprovados nem ativados** (Starter R$19,90 / Creator
+  R$49,90 / Pro R$99,90 / Ultra R$199,90 / Business R$499,90; `prices_active:
+  false`); botões de assinatura desabilitados com nota "pagamento em
+  configuração"; adaptadores Mercado Pago/Stripe prontos em
+  `app/services/billing.py` (só agem com env + preço aprovados).
 - Painel Tarefas com jobs reais (exportações ZIP, chamadas de IA).
 - `/health/live`, `/health/ready`, API `/api/v1`, erros padronizados, OpenAPI em `/docs`.
 - Tema escuro/claro persistido, sidebar recolhível, mobile com navegação inferior

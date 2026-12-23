@@ -1,6 +1,8 @@
-"""Pandora Astra v0.2 — backend FastAPI + SPA estática servida pelo backend."""
+"""Pandora Astra v0.4 — backend FastAPI + SPA estática servida pelo backend."""
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import shutil
 import uuid
 from pathlib import Path
@@ -12,11 +14,13 @@ from fastapi.staticfiles import StaticFiles
 
 from . import db
 from .config import Settings, load_settings
-from .routers import auth, conversations, misc, projects
+from .routers import (artifacts, auth, billing, builder, conversations,
+                      memories, misc, projects)
+from .services import automations as automations_service
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = BASE_DIR / "frontend"
-VERSION = "0.2.0"
+VERSION = "0.4.0"
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -25,10 +29,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings.storage_dir.mkdir(parents=True, exist_ok=True)
     db.init_db(settings.db_path)
 
+    @contextlib.asynccontextmanager
+    async def lifespan(_app):
+        task = None
+        if settings.automation_scheduler:
+            async def _scheduler():
+                while True:
+                    await asyncio.sleep(60)
+                    with contextlib.suppress(Exception):
+                        await automations_service.run_due(settings)
+            task = asyncio.create_task(_scheduler())
+        try:
+            yield
+        finally:
+            if task is not None:
+                task.cancel()
+
     app = FastAPI(
         title="Pandora Astra API",
         version=VERSION,
-        description="API versionada do Pandora Astra (fatia vertical v0.1+v0.2).",
+        lifespan=lifespan,
+        description="API versionada do Pandora Astra (v0.4: Builder site/código/jogo/documento, preview isolado, automações, capacidades).",
     )
     app.state.settings = settings
 
@@ -98,7 +119,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(auth.router)
     app.include_router(projects.router)
     app.include_router(conversations.router)
+    app.include_router(artifacts.router)
+    app.include_router(memories.router)
     app.include_router(misc.router)
+    app.include_router(builder.router)
+    app.include_router(billing.router)
 
     if FRONTEND_DIR.is_dir():
         app.mount(
@@ -107,18 +132,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             name="assets",
         )
 
+        NO_STORE = {"Cache-Control": "no-store"}
+
         @app.get("/", include_in_schema=False)
+        @app.get("/entrar", include_in_schema=False)
+        @app.get("/login", include_in_schema=False)
+        @app.get("/cadastro", include_in_schema=False)
+        @app.get("/recuperar-senha", include_in_schema=False)
+        @app.get("/redefinir-senha", include_in_schema=False)
         def index():
-            return FileResponse(FRONTEND_DIR / "index.html")
+            return FileResponse(FRONTEND_DIR / "index.html", headers=NO_STORE)
 
         @app.get("/styles.css", include_in_schema=False)
         def styles():
-            return FileResponse(FRONTEND_DIR / "styles.css", media_type="text/css")
+            return FileResponse(FRONTEND_DIR / "styles.css", media_type="text/css", headers=NO_STORE)
 
         @app.get("/app.js", include_in_schema=False)
         def script():
             return FileResponse(
-                FRONTEND_DIR / "app.js", media_type="application/javascript"
+                FRONTEND_DIR / "app.js", media_type="application/javascript",
+                headers=NO_STORE,
             )
 
     return app
