@@ -460,16 +460,71 @@ function openCheckoutModal(plan) {
       }
     }));
 }
+/* Builder assíncrono: acompanha o job com progresso real (etapa +
+   percentual por marcos do servidor) até concluir ou falhar. */
+async function waitBuilderJob(job) {
+  const backdrop = document.createElement("div");
+  backdrop.className = "modal-backdrop";
+  backdrop.innerHTML = `
+    <div class="modal" role="dialog" aria-label="Gerando com a Pandora Astra">
+      <h3>Gerando com a Pandora Astra</h3>
+      <p class="muted" data-job-stage>${esc(job.stage || "Na fila")}</p>
+      <div class="job-progress" role="progressbar" aria-valuemin="0"
+           aria-valuemax="100" aria-valuenow="${job.progress || 0}">
+        <div class="job-progress-bar" style="width:${job.progress || 0}%"></div>
+      </div>
+      <p class="muted small"><span data-job-pct>${job.progress || 0}%</span>
+        · pode levar cerca de um minuto com a IA. Você pode fechar esta
+        janela: a geração continua e o projeto aparece em Projetos.</p>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" data-close>Fechar</button>
+      </div>
+    </div>`;
+  document.body.appendChild(backdrop);
+  let closed = false;
+  backdrop.querySelector("[data-close]").addEventListener("click", () => {
+    closed = true; backdrop.remove();
+  });
+  const started = Date.now();
+  try {
+    for (;;) {
+      const data = await api(job.poll_url);
+      if (!closed) {
+        backdrop.querySelector("[data-job-stage]").textContent =
+          data.stage || data.status;
+        backdrop.querySelector("[data-job-pct]").textContent =
+          (data.progress || 0) + "%";
+        const bar = backdrop.querySelector(".job-progress-bar");
+        bar.style.width = (data.progress || 0) + "%";
+        backdrop.querySelector(".job-progress")
+          .setAttribute("aria-valuenow", data.progress || 0);
+      }
+      if (data.status === "completed") return data.result;
+      if (data.status === "failed") {
+        throw new Error(data.error ||
+          "A geração falhou. Sua cota foi reembolsada; tente de novo.");
+      }
+      if (Date.now() - started > 10 * 60 * 1000) {
+        throw new Error("A geração está demorando mais que o esperado. " +
+          "Ela continua em segundo plano; veja em Projetos em instantes.");
+      }
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+  } finally {
+    if (!closed) backdrop.remove();
+  }
+}
 async function startService(serviceId, { description = "" } = {}) {
   const svc = SERVICE_CONFIG[serviceId];
   if (!svc) throw new Error("Serviço desconhecido: " + serviceId);
   if (svc.endpoint) {
-    toast("Gerando com a Pandora Astra… pode levar alguns segundos.");
-    const result = await api(svc.endpoint, {
+    const queued = await api(svc.endpoint, {
       method: "POST",
       body: JSON.stringify({ kind: svc.kind || serviceId,
         prompt: (description || "").trim() || svc.prompt }),
     });
+    const result = queued?.poll_url
+      ? await waitBuilderJob(queued) : queued;
     if (result?.generation?.source === "template_fallback") {
       toast("Gerado com modelo estruturado (IA indisponível no momento).");
     }

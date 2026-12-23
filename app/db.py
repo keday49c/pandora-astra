@@ -246,6 +246,16 @@ _ADDED_COLUMNS = {
         ("kind", "TEXT NOT NULL DEFAULT 'project'"),
         ("generation_source", "TEXT"),
     ],
+    # Builder assíncrono v0.4.1: progresso por marcos reais, resultado e
+    # payload persistidos (polling/SSE e recuperação após restart).
+    "jobs": [
+        ("progress", "INTEGER NOT NULL DEFAULT 0"),
+        ("stage", "TEXT NOT NULL DEFAULT ''"),
+        ("result", "TEXT"),
+        ("error", "TEXT"),
+        ("payload", "TEXT"),
+        ("project_id", "INTEGER"),
+    ],
 }
 
 

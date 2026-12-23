@@ -192,3 +192,36 @@ def billing_reconcile(payload: ReconcileIn, request: Request):
         current_period_end=payload.current_period_end,
     )
     return {"reconciled": True, **result}
+
+
+@router.get("/api/v1/billing/reconcile/state")
+def billing_reconcile_state(request: Request):
+    """Estado para o cron de reconciliação comparar (token interno/OWNER).
+
+    Devolve assinaturas conhecidas e eventos pendentes — sem segredos.
+    O cron confirma o fato na API do provedor (conector) e só empurra
+    diferenças para POST /billing/reconcile.
+    """
+    settings = get_settings(request)
+    token = request.headers.get("x-billing-token") or ""
+    authorized = bool(
+        settings.billing_reconcile_token
+        and hmac.compare_digest(token, settings.billing_reconcile_token)
+    )
+    if not authorized:
+        user = current_user(request)
+        if user["role"] != "OWNER":
+            raise HTTPException(
+                status_code=403,
+                detail="Reconciliação exige token interno ou proprietário.")
+    billing_service.ensure_tables()
+    subs = db.query_all(
+        "SELECT provider, external_id, user_id, plan_id, status,"
+        " current_period_end, updated_at FROM subscriptions ORDER BY id")
+    pending = db.query_all(
+        "SELECT provider, event_id, event_type, status, created_at"
+        " FROM billing_events WHERE status = 'pending_reconciliation'"
+        " ORDER BY id DESC LIMIT 50")
+    return {"subscriptions": [dict(r) for r in subs],
+            "pending_events": [dict(r) for r in pending],
+            "billing": billing_service.billing_status(settings)}

@@ -131,13 +131,18 @@ def check_storage_quota(user, additional_bytes: int) -> None:
 
 
 def used_today_kind(user_id: int, kind: str) -> int:
+    """Uso do dia já líquido de reembolsos (kind '<kind>_refund', qtd. < 0).
+
+    O Builder assíncrono reserva a cota ao enfileirar e reembolsa em
+    falha — o saldo nunca fica negativo.
+    """
     today = datetime.now(timezone.utc).date().isoformat()
     row = db.query_one(
         "SELECT COALESCE(SUM(quantity), 0) AS total FROM usage_ledger"
-        " WHERE user_id = ? AND kind = ? AND substr(created_at, 1, 10) = ?",
-        (user_id, kind, today),
+        " WHERE user_id = ? AND kind IN (?, ?) AND substr(created_at, 1, 10) = ?",
+        (user_id, kind, f"{kind}_refund", today),
     )
-    return int(row["total"])
+    return max(0, int(row["total"]))
 
 
 def check_daily_kind_quota(settings: Settings, user, kind: str,

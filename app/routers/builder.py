@@ -8,11 +8,14 @@ manualmente (versões) → baixar ZIP. Executável e imagem: honestamente
 """
 from __future__ import annotations
 
+import asyncio
+import json
+import threading
 import mimetypes
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import Response
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from .. import db
@@ -88,9 +91,239 @@ def _quota_429(fn) -> None:
         raise HTTPException(status_code=429, detail=exc.message) from exc
 
 
-@router.post("/builder/generate", status_code=201)
+# ---------------------------------------------------------------------------
+# Builder assíncrono (v0.4.1): a geração leva ~77s com IA real e estourava
+# o proxy. Agora POST enfileira (202) e o trabalho roda em background com
+# progresso por marcos reais persistido no job; o cliente acompanha por
+# polling (GET /builder/jobs/{id}) ou SSE (GET /builder/jobs/{id}/stream).
+# Cota: reservada ao enfileirar, reembolsada uma única vez em falha.
+# ---------------------------------------------------------------------------
+
+_semaphore = threading.BoundedSemaphore(6)
+
+
+def _spawn(runner, settings, job_id: int, payload: dict) -> None:
+    """Thread própria por job (loop asyncio dedicado): sobrevive ao fim da
+    requisição HTTP e não bloqueia o event loop do servidor."""
+    def _target():
+        with _semaphore:
+            asyncio.run(runner(settings, job_id, payload))
+    threading.Thread(target=_target, daemon=True,
+                     name=f"builder-job-{job_id}").start()
+
+
+def _refund(job_id: int, user_id: int, workspace_id, reason: str) -> None:
+    record_usage(user_id, workspace_id, "builder_generation_refund", -1,
+                 {"job_id": job_id, "reason": reason[:200]})
+
+
+def _job_response(row) -> dict:
+    data = jobs_service.job_dict(row)
+    data.pop("payload", None)  # payload é interno (retomada de fila)
+    data["poll_url"] = f"/api/v1/builder/jobs/{data['id']}"
+    data["stream_url"] = f"/api/v1/builder/jobs/{data['id']}/stream"
+    return data
+
+
+async def _run_generate(settings, job_id: int, payload: dict) -> None:
+    user_id = payload["user_id"]
+    workspace_id = payload["workspace_id"]
+    kind = payload["kind"]
+    if True:
+        try:
+            jobs_service.update_job(
+                job_id, status="running", progress=10,
+                stage="Preparando a geração")
+            user = db.query_one("SELECT * FROM users WHERE id = ?", (user_id,))
+            if user is None:
+                raise RuntimeError("Usuário do job não existe mais.")
+            jobs_service.update_job(
+                job_id, progress=20,
+                stage="Gerando com a Pandora Astra (GPT-6.3 Astra)"
+                if settings.ai_configured else
+                "Gerando com modelo estruturado (IA não configurada)")
+            result = await builder_service.generate(
+                settings, kind, payload["prompt"], payload.get("name", ""))
+            jobs_service.update_job(job_id, progress=80,
+                                    stage="Validando arquivos gerados")
+            total = sum(len(f["content"].encode("utf-8"))
+                        for f in result["files"])
+            check_storage_quota(user, total)
+            jobs_service.update_job(job_id, progress=90,
+                                    stage="Gravando projeto e arquivos")
+            now = now_iso()
+            project_id = payload.get("project_id")
+            if project_id is None:
+                project_id = db.execute(
+                    "INSERT INTO projects"
+                    " (workspace_id, owner_id, name, description, kind,"
+                    "  generation_source, created_at, updated_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (workspace_id, user_id, result["name"],
+                     payload["prompt"][:500], kind, result["source"],
+                     now, now),
+                )
+            else:
+                db.execute(
+                    "UPDATE projects SET kind = ?, generation_source = ?,"
+                    " updated_at = ? WHERE id = ?",
+                    (kind, result["source"], now, project_id),
+                )
+            files = builder_service.write_project_files(
+                settings, project_id, result["files"])
+            artifact = None
+            if kind == "document":
+                doc = next(f for f in result["files"]
+                           if f["path"].endswith(".md"))
+                artifact_id = db.execute(
+                    "INSERT INTO artifacts"
+                    " (workspace_id, owner_id, project_id, conversation_id,"
+                    "  type, name, content, storage_path, version,"
+                    "  created_at, updated_at)"
+                    " VALUES (?, ?, ?, ?, 'document', ?, ?, NULL, 1, ?, ?)",
+                    (workspace_id, user_id, project_id,
+                     payload.get("conversation_id"), result["name"],
+                     doc["content"], now, now),
+                )
+                artifact = {"id": artifact_id, "name": result["name"],
+                            "type": "document", "version": 1}
+            record_usage(user_id, workspace_id, "builder_generation_detail", 0,
+                         {"kind": kind, "source": result["source"],
+                          "project_id": project_id, "job_id": job_id,
+                          "usage": result["usage"]})
+            project_row = db.query_one(
+                "SELECT * FROM projects WHERE id = ?", (project_id,))
+            outcome = {
+                "project": _project_dict(project_row),
+                "kind": kind,
+                "files": files,
+                "artifact": artifact,
+                "preview_url": f"/api/v1/projects/{project_id}/preview/",
+                "download_url": f"/api/v1/projects/{project_id}/download.zip",
+                "editor_url": f"/api/v1/projects/{project_id}",
+                "generation": {
+                    "source": result["source"],
+                    "model": (settings.azure_deployment
+                              if result["source"] == "ai" else None),
+                    "fallback_reason": result["fallback_reason"],
+                    "usage": result["usage"],
+                },
+                "job_id": job_id,
+            }
+            jobs_service.finish_job(job_id, "completed",
+                                    f"{kind} via {result['source']}",
+                                    result=outcome, project_id=project_id)
+        except Exception as exc:
+            message = exc.message if isinstance(exc, QuotaExceeded) else str(exc)
+            if jobs_service.finish_job(job_id, "failed", message[:300],
+                                       error=message[:500]):
+                _refund(job_id, user_id, workspace_id, message)
+
+
+async def _run_edit(settings, job_id: int, payload: dict) -> None:
+    user_id = payload["user_id"]
+    workspace_id = payload["workspace_id"]
+    project_id = payload["project_id"]
+    if True:
+        try:
+            jobs_service.update_job(
+                job_id, status="running", progress=10,
+                stage="Checkpoint e preparação da edição")
+            project = db.query_one(
+                "SELECT * FROM projects WHERE id = ? AND owner_id = ?",
+                (project_id, user_id))
+            if project is None:
+                raise RuntimeError("Projeto não encontrado.")
+            current = builder_service.current_text_files(project_id)
+            if not current:
+                raise RuntimeError(
+                    "Projeto sem arquivos de texto para editar.")
+            kind = project["kind"] if project["kind"] in builder_service.KINDS else "site"
+            jobs_service.update_job(
+                job_id, progress=20,
+                stage="Editando com a Pandora Astra (GPT-6.3 Astra)"
+                if settings.ai_configured else
+                "Editando com modelo estruturado (IA não configurada)")
+            result = await builder_service.generate(
+                settings, kind, payload["prompt"], project["name"],
+                current_files=current)
+            jobs_service.update_job(job_id, progress=80,
+                                    stage="Validando arquivos gerados")
+            jobs_service.update_job(job_id, progress=90,
+                                    stage="Gravando arquivos editados")
+            files = builder_service.write_project_files(
+                settings, project_id, result["files"])
+            db.execute(
+                "UPDATE projects SET generation_source = ? WHERE id = ?",
+                (result["source"], project_id))
+            record_usage(user_id, workspace_id, "builder_generation_detail", 0,
+                         {"kind": kind, "source": result["source"],
+                          "project_id": project_id, "edit": True,
+                          "job_id": job_id, "usage": result["usage"]})
+            project_row = db.query_one(
+                "SELECT * FROM projects WHERE id = ?", (project_id,))
+            outcome = {
+                "project": _project_dict(project_row),
+                "files": files,
+                "checkpoint": payload.get("checkpoint"),
+                "preview_url": f"/api/v1/projects/{project_id}/preview/",
+                "download_url": f"/api/v1/projects/{project_id}/download.zip",
+                "generation": {
+                    "source": result["source"],
+                    "model": (settings.azure_deployment
+                              if result["source"] == "ai" else None),
+                    "fallback_reason": result["fallback_reason"],
+                    "usage": result["usage"],
+                },
+                "job_id": job_id,
+            }
+            jobs_service.finish_job(job_id, "completed",
+                                    f"edição via {result['source']}",
+                                    result=outcome, project_id=project_id)
+        except Exception as exc:
+            message = exc.message if isinstance(exc, QuotaExceeded) else str(exc)
+            if jobs_service.finish_job(job_id, "failed", message[:300],
+                                       error=message[:500]):
+                _refund(job_id, user_id, workspace_id, message)
+
+
+def resume_pending_jobs(settings) -> dict:
+    """Na subida do app: retoma jobs 'queued' e encerra 'running' órfãos
+    (restart no meio da geração) com reembolso de cota."""
+    resumed = refunded = 0
+    for row in db.query_all(
+            "SELECT * FROM jobs WHERE kind IN ('builder_generate',"
+            " 'builder_edit') AND status = 'running'"):
+        if jobs_service.finish_job(
+                row["id"], "failed", "interrompido por restart",
+                error="A geração foi interrompida por reinício do "
+                      "servidor. Sua cota foi reembolsada; tente de novo."):
+            _refund(row["id"], row["user_id"], row["workspace_id"],
+                    "restart")
+            refunded += 1
+    for row in db.query_all(
+            "SELECT * FROM jobs WHERE kind IN ('builder_generate',"
+            " 'builder_edit') AND status = 'queued' ORDER BY id"):
+        payload = jobs_service.job_dict(row).get("payload")
+        if not payload:
+            if jobs_service.finish_job(row["id"], "failed", "sem payload",
+                                       error="Job sem dados para retomar."):
+                _refund(row["id"], row["user_id"], row["workspace_id"],
+                        "sem payload")
+                refunded += 1
+            continue
+        runner = _run_generate if row["kind"] == "builder_generate" else _run_edit
+        _spawn(runner, settings, row["id"], payload)
+        resumed += 1
+    return {"resumed": resumed, "refunded": refunded}
+
+
+@router.post("/builder/generate", status_code=202)
 async def builder_generate(payload: GenerateIn, request: Request):
-    """Descreve → projeto real com arquivos (site/code/game/document)."""
+    """Enfileira a geração (site/code/game/document) e responde na hora.
+
+    Acompanhe em GET /api/v1/builder/jobs/{job_id} ou .../stream (SSE).
+    """
     user = current_user(request)
     settings = get_settings(request)
     kind = payload.kind.strip().lower()
@@ -100,10 +333,10 @@ async def builder_generate(payload: GenerateIn, request: Request):
             detail=f"kind inválido. Use: {', '.join(builder_service.KINDS)}.")
     _quota_429(lambda: check_daily_kind_quota(
         settings, user, "builder_generation", "gerações do Builder"))
-
-    project = None
+    project_id = None
     if payload.project_id is not None:
         _, project = _own_project(request, payload.project_id)
+        project_id = project["id"]
     else:
         _quota_429(lambda: check_project_quota(user))
     if payload.conversation_id is not None and db.query_one(
@@ -111,141 +344,105 @@ async def builder_generate(payload: GenerateIn, request: Request):
             (payload.conversation_id, user["id"])) is None:
         raise HTTPException(status_code=404, detail="Conversa não encontrada.")
 
+    job_payload = {
+        "user_id": user["id"], "workspace_id": workspace_of(user),
+        "kind": kind, "prompt": payload.prompt.strip(),
+        "name": payload.name.strip(), "project_id": project_id,
+        "conversation_id": payload.conversation_id,
+    }
     job_id = jobs_service.create_job(
         user["id"], workspace_of(user), "builder_generate",
-        detail=f"{kind}: {payload.prompt[:80]}")
-    try:
-        result = await builder_service.generate(
-            settings, kind, payload.prompt.strip(), payload.name.strip())
-        total = sum(len(f["content"].encode("utf-8"))
-                    for f in result["files"])
-        _quota_429(lambda: check_storage_quota(user, total))
-        now = now_iso()
-        if project is None:
-            project_id = db.execute(
-                "INSERT INTO projects"
-                " (workspace_id, owner_id, name, description, kind,"
-                "  generation_source, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (workspace_of(user), user["id"], result["name"],
-                 payload.prompt.strip()[:500], kind, result["source"],
-                 now, now),
-            )
-        else:
-            project_id = project["id"]
-            db.execute(
-                "UPDATE projects SET kind = ?, generation_source = ?,"
-                " updated_at = ? WHERE id = ?",
-                (kind, result["source"], now, project_id),
-            )
-        files = builder_service.write_project_files(
-            settings, project_id, result["files"])
-        artifact = None
-        if kind == "document":
-            doc = next(f for f in result["files"]
-                       if f["path"].endswith(".md"))
-            artifact_id = db.execute(
-                "INSERT INTO artifacts"
-                " (workspace_id, owner_id, project_id, conversation_id,"
-                "  type, name, content, storage_path, version,"
-                "  created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, 'document', ?, ?, NULL, 1, ?, ?)",
-                (workspace_of(user), user["id"], project_id,
-                 payload.conversation_id, result["name"],
-                 doc["content"], now, now),
-            )
-            artifact = {"id": artifact_id, "name": result["name"],
-                        "type": "document", "version": 1}
-        record_usage(user["id"], workspace_of(user), "builder_generation", 1,
-                     {"kind": kind, "source": result["source"],
-                      "project_id": project_id, "usage": result["usage"]})
-        jobs_service.finish_job(job_id, "completed",
-                                f"{kind} via {result['source']}")
-    except HTTPException:
-        jobs_service.finish_job(job_id, "failed", "cota/validação")
-        raise
-    except Exception as exc:
-        jobs_service.finish_job(job_id, "failed", str(exc)[:300])
-        raise HTTPException(status_code=500,
-                            detail=f"Falha ao gerar: {exc}") from exc
-
-    project_row = db.query_one("SELECT * FROM projects WHERE id = ?",
-                               (project_id,))
-    return {
-        "project": _project_dict(project_row),
-        "kind": kind,
-        "files": files,
-        "artifact": artifact,
-        "preview_url": f"/api/v1/projects/{project_id}/preview/",
-        "download_url": f"/api/v1/projects/{project_id}/download.zip",
-        "editor_url": f"/api/v1/projects/{project_id}",
-        "generation": {
-            "source": result["source"],
-            "model": (settings.azure_deployment
-                      if result["source"] == "ai" else None),
-            "fallback_reason": result["fallback_reason"],
-            "usage": result["usage"],
-        },
-        "job_id": job_id,
-    }
+        status="queued", detail=f"{kind}: {payload.prompt[:80]}",
+        payload=job_payload, project_id=project_id)
+    # Reserva de cota: falha posterior reembolsa (builder_generation_refund).
+    record_usage(user["id"], workspace_of(user), "builder_generation", 1,
+                 {"kind": kind, "job_id": job_id, "reserved": True})
+    _spawn(_run_generate, settings, job_id, job_payload)
+    row = db.query_one("SELECT * FROM jobs WHERE id = ?", (job_id,))
+    return _job_response(row)
 
 
-@router.post("/builder/projects/{project_id}/edit")
+@router.post("/builder/projects/{project_id}/edit", status_code=202)
 async def builder_edit(project_id: int, payload: EditIn, request: Request):
-    """Editar por prompt: checkpoint do estado atual ANTES de alterar."""
+    """Enfileira edição por prompt (checkpoint ANTES, na hora)."""
     user, project = _own_project(request, project_id)
     settings = get_settings(request)
     _quota_429(lambda: check_daily_kind_quota(
         settings, user, "builder_generation", "gerações do Builder"))
-    current = builder_service.current_text_files(project_id)
-    if not current:
+    if not builder_service.current_text_files(project_id):
         raise HTTPException(
             status_code=422,
             detail="Projeto sem arquivos de texto para editar.")
-    kind = project["kind"] if project["kind"] in builder_service.KINDS else "site"
     checkpoint = _create_checkpoint(
         settings, user, project_id,
         f"Antes da edição: {payload.prompt.strip()[:60]}",
         "Checkpoint automático antes de editar por prompt.")
+    job_payload = {
+        "user_id": user["id"], "workspace_id": workspace_of(user),
+        "project_id": project_id, "prompt": payload.prompt.strip(),
+        "checkpoint": checkpoint,
+    }
     job_id = jobs_service.create_job(
         user["id"], workspace_of(user), "builder_edit",
-        detail=f"Projeto {project_id}: {payload.prompt[:80]}")
-    try:
-        result = await builder_service.generate(
-            settings, kind, payload.prompt.strip(), project["name"],
-            current_files=current)
-        files = builder_service.write_project_files(
-            settings, project_id, result["files"])
-        db.execute(
-            "UPDATE projects SET generation_source = ? WHERE id = ?",
-            (result["source"], project_id))
-        record_usage(user["id"], workspace_of(user), "builder_generation", 1,
-                     {"kind": kind, "source": result["source"],
-                      "project_id": project_id, "edit": True,
-                      "usage": result["usage"]})
-        jobs_service.finish_job(job_id, "completed",
-                                f"edição via {result['source']}")
-    except Exception as exc:
-        jobs_service.finish_job(job_id, "failed", str(exc)[:300])
-        raise HTTPException(status_code=500,
-                            detail=f"Falha ao editar: {exc}") from exc
-    project_row = db.query_one("SELECT * FROM projects WHERE id = ?",
-                               (project_id,))
-    return {
-        "project": _project_dict(project_row),
-        "files": files,
-        "checkpoint": checkpoint,
-        "preview_url": f"/api/v1/projects/{project_id}/preview/",
-        "download_url": f"/api/v1/projects/{project_id}/download.zip",
-        "generation": {
-            "source": result["source"],
-            "model": (settings.azure_deployment
-                      if result["source"] == "ai" else None),
-            "fallback_reason": result["fallback_reason"],
-            "usage": result["usage"],
-        },
-        "job_id": job_id,
-    }
+        status="queued", detail=f"Projeto {project_id}: {payload.prompt[:80]}",
+        payload=job_payload, project_id=project_id)
+    record_usage(user["id"], workspace_of(user), "builder_generation", 1,
+                 {"kind": "edit", "job_id": job_id, "reserved": True})
+    _spawn(_run_edit, settings, job_id, job_payload)
+    row = db.query_one("SELECT * FROM jobs WHERE id = ?", (job_id,))
+    return _job_response(row)
+
+
+def _own_job(request: Request, job_id: int):
+    user = current_user(request)
+    row = db.query_one(
+        "SELECT * FROM jobs WHERE id = ? AND user_id = ?",
+        (job_id, user["id"]))
+    if row is None:
+        raise HTTPException(status_code=404, detail="Job não encontrado.")
+    return row
+
+
+@router.get("/builder/jobs")
+def list_builder_jobs(request: Request):
+    user = current_user(request)
+    rows = db.query_all(
+        "SELECT * FROM jobs WHERE user_id = ? AND kind IN"
+        " ('builder_generate', 'builder_edit') ORDER BY id DESC LIMIT 50",
+        (user["id"],))
+    return {"jobs": [_job_response(r) for r in rows]}
+
+
+@router.get("/builder/jobs/{job_id}")
+def get_builder_job(job_id: int, request: Request):
+    return _job_response(_own_job(request, job_id))
+
+
+@router.get("/builder/jobs/{job_id}/stream")
+async def stream_builder_job(job_id: int, request: Request):
+    """SSE: emite o job a cada mudança de etapa/progresso até o fim."""
+    _own_job(request, job_id)
+
+    async def events():
+        last = None
+        for _ in range(1800):  # teto de 30 min por conexão
+            if await request.is_disconnected():
+                return
+            row = db.query_one("SELECT * FROM jobs WHERE id = ?", (job_id,))
+            data = _job_response(row)
+            snapshot = (data["status"], data["progress"], data["stage"])
+            if snapshot != last:
+                last = snapshot
+                yield ("event: job\ndata: "
+                       + json.dumps(data, ensure_ascii=False) + "\n\n")
+            if data["status"] in jobs_service.TERMINAL:
+                return
+            await asyncio.sleep(1)
+        yield "event: timeout\ndata: {}\n\n"
+
+    return StreamingResponse(
+        events(), media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
 
 # ---------------------------------------------------------------------------

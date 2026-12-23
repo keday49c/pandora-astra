@@ -7,6 +7,7 @@ dublê rotulado substituindo complete_chat SOMENTE aqui.
 """
 import io
 import json
+import time
 import zipfile
 
 from fastapi.testclient import TestClient
@@ -120,12 +121,27 @@ def test_imagem_503_e_executavel_501_honestos(owner):
 
 # ---------------------------------------------------------------- builder
 
+def wait_job(client, resp, timeout=30):
+    """Builder assíncrono: POST 202 -> polling até concluir; devolve result."""
+    assert resp.status_code == 202, resp.text
+    job = resp.json()
+    assert job["status"] in ("queued", "running")
+    assert job["poll_url"] and job["stream_url"]
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        data = client.get(job["poll_url"]).json()
+        if data["status"] == "completed":
+            assert data["progress"] == 100
+            return data["result"]
+        assert data["status"] != "failed", data
+        time.sleep(0.05)
+    raise AssertionError("job não concluiu no prazo")
+
+
 def test_gerar_site_template_rotulado_preview_e_zip(owner):
-    resp = owner.post("/api/v1/builder/generate", json={
+    data = wait_job(owner, owner.post("/api/v1/builder/generate", json={
         "kind": "site", "prompt": "site para uma padaria artesanal",
-        "name": "Padaria Sol"})
-    assert resp.status_code == 201, resp.text
-    data = resp.json()
+        "name": "Padaria Sol"}))
     assert data["generation"]["source"] == "template_fallback"
     assert data["generation"]["fallback_reason"]
     assert data["project"]["kind"] == "site"
@@ -152,17 +168,16 @@ def test_gerar_site_template_rotulado_preview_e_zip(owner):
 
 
 def test_gerar_programa_code_e_editar_por_prompt_com_checkpoint(owner):
-    data = owner.post("/api/v1/builder/generate", json={
+    data = wait_job(owner, owner.post("/api/v1/builder/generate", json={
         "kind": "code",
-        "prompt": "app de controle de gastos pessoais"}).json()
+        "prompt": "app de controle de gastos pessoais"}))
     pid = data["project"]["id"]
     assert data["project"]["kind"] == "code"
     assert owner.get(data["preview_url"]).status_code == 200
 
-    edit = owner.post(f"/api/v1/builder/projects/{pid}/edit", json={
-        "prompt": "adicionar gráfico de gastos por categoria"})
-    assert edit.status_code == 200, edit.text
-    edited = edit.json()
+    edited = wait_job(owner, owner.post(
+        f"/api/v1/builder/projects/{pid}/edit", json={
+            "prompt": "adicionar gráfico de gastos por categoria"}))
     assert edited["checkpoint"]["file_count"] >= 3
     assert edited["generation"]["source"] == "template_fallback"
     preview = owner.get(edited["preview_url"]).text
@@ -182,9 +197,9 @@ def test_gerar_programa_code_e_editar_por_prompt_com_checkpoint(owner):
 
 
 def test_gerar_jogo_2d_jogavel(owner):
-    data = owner.post("/api/v1/builder/generate", json={
+    data = wait_job(owner, owner.post("/api/v1/builder/generate", json={
         "kind": "game", "prompt": "jogo de coletar estrelas no espaço",
-        "name": "Estrelas"}).json()
+        "name": "Estrelas"}))
     paths = {f["path"] for f in data["files"]}
     assert {"index.html", "game.js", "styles.css"} <= paths
     preview = owner.get(data["preview_url"])
@@ -196,10 +211,10 @@ def test_gerar_jogo_2d_jogavel(owner):
 
 
 def test_gerar_documento_artefato_e_export(owner):
-    data = owner.post("/api/v1/builder/generate", json={
+    data = wait_job(owner, owner.post("/api/v1/builder/generate", json={
         "kind": "document",
         "prompt": "proposta comercial para consultoria de automação",
-        "name": "Proposta Comercial"}).json()
+        "name": "Proposta Comercial"}))
     assert data["artifact"]["type"] == "document"
     aid = data["artifact"]["id"]
     artifact = owner.get(f"/api/v1/artifacts/{aid}").json()["artifact"]
@@ -237,8 +252,8 @@ def test_builder_via_ia_real_quando_configurada(tmp_path, monkeypatch):
             ]}), {"input_tokens": 10, "output_tokens": 20, "total_tokens": 30}
 
     client = _ai_client(tmp_path, monkeypatch, fake_complete)
-    data = client.post("/api/v1/builder/generate", json={
-        "kind": "site", "prompt": "loja de camisetas"}).json()
+    data = wait_job(client, client.post("/api/v1/builder/generate", json={
+        "kind": "site", "prompt": "loja de camisetas"}))
     assert data["generation"]["source"] == "ai"
     assert data["generation"]["model"] == "gpt-6.3-astra"
     assert data["generation"]["usage"]["total_tokens"] == 30
@@ -250,8 +265,8 @@ def test_builder_ia_invalida_cai_para_template_rotulado(tmp_path, monkeypatch):
         return "não é json", None
 
     client = _ai_client(tmp_path, monkeypatch, fake_complete)
-    data = client.post("/api/v1/builder/generate", json={
-        "kind": "game", "prompt": "jogo de corrida"}).json()
+    data = wait_job(client, client.post("/api/v1/builder/generate", json={
+        "kind": "game", "prompt": "jogo de corrida"}))
     assert data["generation"]["source"] == "template_fallback"
     assert "IA indisponível" in data["generation"]["fallback_reason"]
     assert "<canvas" in client.get(data["preview_url"]).text
@@ -263,7 +278,7 @@ def test_builder_cota_diaria_do_plano(tmp_path):
         register(client)
         first = client.post("/api/v1/builder/generate", json={
             "kind": "site", "prompt": "primeiro site"})
-        assert first.status_code == 201
+        assert first.status_code == 202
         second = client.post("/api/v1/builder/generate", json={
             "kind": "site", "prompt": "segundo site"})
         assert second.status_code == 429
@@ -277,8 +292,8 @@ def test_preview_isolamento_entre_usuarios(tmp_path):
     a, b = TestClient(app), TestClient(app)
     register(a, "a@exemplo.com", "A")
     register(b, "b@exemplo.com", "B")
-    data = a.post("/api/v1/builder/generate", json={
-        "kind": "site", "prompt": "site privado"}).json()
+    data = wait_job(a, a.post("/api/v1/builder/generate", json={
+        "kind": "site", "prompt": "site privado"}))
     assert b.get(data["preview_url"]).status_code == 404
     assert b.get(data["download_url"]).status_code == 404
     assert b.post(
@@ -290,10 +305,10 @@ def test_preview_isolamento_entre_usuarios(tmp_path):
 # ---------------------------------------------------------------- automações
 
 def _document_project(owner):
-    return owner.post("/api/v1/builder/generate", json={
+    return wait_job(owner, owner.post("/api/v1/builder/generate", json={
         "kind": "document",
         "prompt": "relatório mensal de vendas da loja com metas claras",
-        "name": "Relatório de Vendas"}).json()
+        "name": "Relatório de Vendas"}))
 
 
 def test_automacao_manual_gera_relatorio_persistido(owner):

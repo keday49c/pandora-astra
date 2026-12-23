@@ -197,3 +197,14 @@ def test_webhook_mercadopago_assinado_dica_e_invalido_recusado(billing_client):
         headers={"x-signature": f"ts={ts},v1=deadbeef",
                  "x-request-id": "req-1", "content-type": "application/json"})
     assert bad.status_code == 400
+
+
+def test_reconcile_state_exige_token(billing_client):
+    with TestClient(billing_client.app) as anon:
+        assert anon.get("/api/v1/billing/reconcile/state").status_code == 401
+        ok = anon.get("/api/v1/billing/reconcile/state",
+                      headers={"x-billing-token": RECONCILE_TOKEN})
+        assert ok.status_code == 200
+        data = ok.json()
+        assert data["subscriptions"] == []
+        assert data["pending_events"] == []

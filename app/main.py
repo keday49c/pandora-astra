@@ -20,7 +20,7 @@ from .services import automations as automations_service
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = BASE_DIR / "frontend"
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -31,6 +31,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @contextlib.asynccontextmanager
     async def lifespan(_app):
+        # Builder assíncrono: retoma fila e reembolsa jobs órfãos de restart.
+        with contextlib.suppress(Exception):
+            builder.resume_pending_jobs(settings)
         task = None
         if settings.automation_scheduler:
             async def _scheduler():
