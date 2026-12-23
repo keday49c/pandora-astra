@@ -70,18 +70,24 @@ def test_catalogo_precos_aprovados_ativos(billing_client):
     data = billing_client.get("/api/v1/billing/plans").json()
     assert data["billing"]["prices_active"] is True
     assert data["billing"]["stripe_configured"] is True
-    # MP ainda sem aplicação própria: honesto, não configurado.
-    assert data["billing"]["mercadopago_configured"] is False
+    # MP aplicação própria Pandora Astra: 5 planos BRL ativos (2026-12-23).
+    assert data["billing"]["mercadopago_configured"] is True
+    assert data["billing"]["mercadopago_token_configured"] is False  # token no cofre, não na VM
     prices = {p["id"]: (p["price_brl_cents"], p["price_usd_cents"])
               for p in data["plans"]}
     assert prices == {
+        "free": (0, 0),
         "starter": (1990, 490), "creator": (4990, 990), "pro": (9990, 1990),
         "ultra": (19990, 3990), "business": (49990, 9990),
     }
+    # Cadastro novo nasce Free, cota limitada de teste.
+    assert current_plan(billing_client) == "free"
+    free = next(p for p in data["plans"] if p["id"] == "free")
+    assert free["daily_ai_messages"] == 5 and free["max_projects"] == 1
     # /plans antigo (misc) também enxerga preço ativo.
     plans = billing_client.get("/api/v1/plans").json()
     assert plans["billing"]["prices_active"] is True
-    assert all(p["price_brl_cents"] for p in plans["plans"])
+    assert all(p["price_brl_cents"] is not None for p in plans["plans"])
 
 
 def test_checkout_stripe_link_publico_com_referencia(billing_client):
@@ -94,11 +100,15 @@ def test_checkout_stripe_link_publico_com_referencia(billing_client):
     assert data["currency"] == "USD" and data["price_usd_cents"] == 990
 
 
-def test_checkout_mercadopago_503_honesto_sem_aplicacao(billing_client):
+def test_checkout_mercadopago_link_publico_do_plano(billing_client):
     resp = billing_client.post("/api/v1/billing/checkout/mercadopago",
                                json={"plan_id": "creator"})
-    assert resp.status_code == 503
-    assert "Mercado Pago" in resp.json()["error"]["message"]
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data["checkout_url"] == (
+        "https://www.mercadopago.com.br/subscriptions/checkout"
+        "?preapproval_plan_id=a1fe1190e87a46c4a2473ef910e01c53")
+    assert data["currency"] == "BRL" and data["price_brl_cents"] == 4990
 
 
 def test_webhook_assinado_e_dica_sem_entitlement(billing_client):
@@ -108,14 +118,14 @@ def test_webhook_assinado_e_dica_sem_entitlement(billing_client):
     assert resp.status_code == 200, resp.text
     assert resp.json() == {"received": True, "duplicate": False,
                            "confirmed": False}
-    assert current_plan(billing_client) == "starter"
+    assert current_plan(billing_client) == "free"
 
 
 def test_webhook_assinatura_invalida_recusada(billing_client):
     resp = signed_stripe_post(billing_client, stripe_event("evt_bad"),
                               secret="whsec_errado")
     assert resp.status_code == 400
-    assert current_plan(billing_client) == "starter"
+    assert current_plan(billing_client) == "free"
 
 
 def test_webhook_idempotente_e_entitlement_apos_confirmacao_api(
@@ -166,13 +176,13 @@ def test_reconcile_exige_token_e_e_idempotente(billing_client):
         assert again.json()["applied"] is False
         assert again.json()["reason"] == "duplicate"
     assert current_plan(billing_client) == "ultra"
-    # Cancelamento confirmado volta para starter.
+    # Cancelamento confirmado volta para o Free (só libera quando paga).
     cancel = {**payload, "status": "canceled"}
     resp = billing_client.post(
         "/api/v1/billing/reconcile", json=cancel,
         headers={"x-billing-token": RECONCILE_TOKEN})
     assert resp.json()["applied"] is True
-    assert current_plan(billing_client) == "starter"
+    assert current_plan(billing_client) == "free"
 
 
 def test_webhook_mercadopago_assinado_dica_e_invalido_recusado(billing_client):
@@ -190,7 +200,7 @@ def test_webhook_mercadopago_assinado_dica_e_invalido_recusado(billing_client):
                  "content-type": "application/json"})
     assert resp.status_code == 200, resp.text
     assert resp.json()["confirmed"] is False  # sem token próprio: só dica
-    assert current_plan(billing_client) == "starter"
+    assert current_plan(billing_client) == "free"
     bad = billing_client.post(
         "/api/v1/webhooks/mercadopago?data.id=preapproval_test_1",
         content=body,
@@ -208,3 +218,83 @@ def test_reconcile_state_exige_token(billing_client):
         data = ok.json()
         assert data["subscriptions"] == []
         assert data["pending_events"] == []
+
+
+def test_webhook_mp_authorized_payment_busca_preapproval(billing_client, monkeypatch):
+    """subscription_authorized_payment: data.id é pagamento, não assinatura."""
+    calls = []
+
+    async def fake_fetch(settings, path):
+        calls.append(path)
+        if path == "/authorized_payments/authpay_1":
+            return {"id": "authpay_1", "preapproval_id": "pre_1",
+                    "status": "processed"}
+        if path == "/preapproval/pre_1":
+            return {"id": "pre_1", "status": "authorized",
+                    "external_reference": "pandora_astra:1:creator",
+                    "payer_email": "dono@exemplo.com",
+                    "next_payment_date": "2027-01-23T00:00:00.000-03:00"}
+        return None
+
+    monkeypatch.setattr(billing_service, "fetch_mercadopago_object", fake_fetch)
+    payload = {"id": 555, "type": "subscription_authorized_payment",
+               "data": {"id": "authpay_1"}}
+    body = json.dumps(payload).encode()
+    ts = str(int(time.time()))
+    manifest = f"id:authpay_1;request-id:req-2;ts:{ts};"
+    sig = hmac.new(MP_SECRET.encode(), manifest.encode(),
+                   hashlib.sha256).hexdigest()
+    resp = billing_client.post(
+        "/api/v1/webhooks/mercadopago?data.id=authpay_1",
+        content=body,
+        headers={"x-signature": f"ts={ts},v1={sig}", "x-request-id": "req-2",
+                 "content-type": "application/json"})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["confirmed"] is True
+    assert calls == ["/authorized_payments/authpay_1", "/preapproval/pre_1"]
+    assert current_plan(billing_client) == "creator"
+
+
+def test_webhook_secret_bootstrap_uma_vez_e_assinatura(tmp_path, monkeypatch):
+    """Chave do webhook MP chega via bearer (cofre), grava no .env, trava.
+
+    Depois de gravada: assinatura inválida = 400, válida = dica aceita,
+    e entitlement continua só após confirmação por API (plano segue Free).
+    """
+    env_file = tmp_path / ".env"
+    monkeypatch.setenv("PANDORA_ENV_FILE", str(env_file))
+    settings = make_settings(tmp_path, billing_reconcile_token=RECONCILE_TOKEN)
+    with TestClient(create_app(settings)) as c:
+        register(c)
+        secret = "chave-teste-webhook-1234567890"
+        resp = c.post("/api/v1/admin/webhook-secret/mercadopago",
+                      json={}, headers={"authorization": f"Bearer {secret}"})
+        assert resp.status_code == 200, resp.text
+        assert secret not in resp.text
+        assert f"MERCADOPAGO_WEBHOOK_SECRET={secret}" in env_file.read_text()
+        # Segunda gravação sem token interno: recusada (trava anti-troca).
+        again = c.post("/api/v1/admin/webhook-secret/mercadopago",
+                       json={"secret": "outra-chave-1234567890abcd"})
+        assert again.status_code == 409
+        # Assinatura inválida agora é recusada com 400.
+        payload = {"id": 111, "type": "subscription_preapproval",
+                   "data": {"id": "preapproval_x"}}
+        body = json.dumps(payload).encode()
+        ts = str(int(time.time()))
+        bad = c.post("/api/v1/webhooks/mercadopago?data.id=preapproval_x",
+                     content=body,
+                     headers={"x-signature": f"ts={ts},v1=deadbeef",
+                              "x-request-id": "req-9",
+                              "content-type": "application/json"})
+        assert bad.status_code == 400
+        # Assinatura válida: dica aceita, mas NÃO libera plano pago.
+        manifest = f"id:preapproval_x;request-id:req-9;ts:{ts};"
+        sig = hmac.new(secret.encode(), manifest.encode(),
+                       hashlib.sha256).hexdigest()
+        ok = c.post("/api/v1/webhooks/mercadopago?data.id=preapproval_x",
+                    content=body,
+                    headers={"x-signature": f"ts={ts},v1={sig}",
+                             "x-request-id": "req-9",
+                             "content-type": "application/json"})
+        assert ok.status_code == 200 and ok.json()["confirmed"] is False
+        assert current_plan(c) == "free"
