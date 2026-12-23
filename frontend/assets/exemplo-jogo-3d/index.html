@@ -1,0 +1,867 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#080A10">
+<meta name="description" content="Pandora Astra — Exemplo Jogo 3D: colete os cristais e fuja dos drones nesta arena 3D jogável no navegador.">
+<title>Pandora Astra — Exemplo Jogo 3D</title>
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<style>
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;padding:0;height:100%;overflow:hidden;background:#080A10;
+    font-family:"Inter","Segoe UI",system-ui,-apple-system,sans-serif;color:#F4F6FC}
+  #game-canvas{position:fixed;inset:0;display:block;touch-action:none;cursor:grab}
+  #game-canvas.dragging{cursor:grabbing}
+
+  /* ---------- HUD ---------- */
+  #hud{position:fixed;top:0;left:0;right:0;z-index:10;display:flex;flex-wrap:wrap;
+    align-items:flex-start;gap:8px;padding:12px calc(12px + env(safe-area-inset-right))
+    0 calc(12px + env(safe-area-inset-left));pointer-events:none}
+  .hud-pill{background:rgba(14,17,27,.72);border:1px solid rgba(161,172,194,.28);
+    border-radius:999px;padding:7px 14px;font-size:15px;font-weight:600;
+    backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);white-space:nowrap}
+  .hud-pill b{color:#32D5FF;font-variant-numeric:tabular-nums}
+  #hud-time.urgent{border-color:#FF647C;color:#FF647C}
+  #hud-time.urgent b{color:#FF647C}
+  .hud-spacer{flex:1}
+  .hud-btn{pointer-events:auto;background:rgba(14,17,27,.72);color:#F4F6FC;
+    border:1px solid rgba(161,172,194,.35);border-radius:999px;width:42px;height:42px;
+    font-size:18px;cursor:pointer;backdrop-filter:blur(10px);
+    -webkit-backdrop-filter:blur(10px)}
+  .hud-btn:hover{border-color:#32D5FF}
+  #minimap{position:fixed;top:66px;right:calc(12px + env(safe-area-inset-right));z-index:10;
+    width:104px;height:104px;border-radius:14px;border:1px solid rgba(161,172,194,.35);
+    background:rgba(8,10,16,.66);pointer-events:none}
+  #hint{position:fixed;left:50%;transform:translateX(-50%);z-index:9;
+    bottom:calc(10px + env(safe-area-inset-bottom));background:rgba(14,17,27,.66);
+    border:1px solid rgba(161,172,194,.22);border-radius:999px;padding:6px 16px;
+    font-size:13px;color:#C7D0E4;white-space:nowrap;pointer-events:none;
+    backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
+  #toast{position:fixed;left:50%;top:18%;transform:translate(-50%,-50%);z-index:11;
+    font-size:clamp(22px,4.5vw,38px);font-weight:800;letter-spacing:.02em;color:#32D5FF;
+    text-shadow:0 4px 24px rgba(50,213,255,.55);opacity:0;pointer-events:none;
+    transition:opacity .25s ease;text-align:center}
+  .score-pop{position:fixed;z-index:11;font-weight:800;font-size:20px;color:#7DF0FF;
+    text-shadow:0 2px 12px rgba(50,213,255,.8);pointer-events:none;
+    transform:translate(-50%,-50%);animation:pop-rise .9s ease-out forwards}
+  @keyframes pop-rise{to{transform:translate(-50%,-190%);opacity:0}}
+  #damage-flash{position:fixed;inset:0;z-index:8;pointer-events:none;opacity:0;
+    background:radial-gradient(ellipse at center,transparent 42%,rgba(255,60,90,.55) 100%);
+    transition:opacity .12s ease}
+
+  /* ---------- Telas (início / fim / pausa) ---------- */
+  .overlay{position:fixed;inset:0;z-index:20;display:grid;place-items:center;
+    padding:20px;background:radial-gradient(720px 420px at 50% 18%,
+    rgba(131,102,255,.30),transparent 65%),rgba(5,6,11,.62);
+    backdrop-filter:blur(5px);-webkit-backdrop-filter:blur(5px)}
+  .overlay[hidden]{display:none}
+  .card{max-width:560px;width:100%;text-align:center;background:rgba(14,17,27,.88);
+    border:1px solid rgba(173,139,255,.4);border-radius:24px;padding:34px 30px 30px;
+    box-shadow:0 30px 80px rgba(0,0,0,.55)}
+  .card .badge{display:inline-block;font-size:12px;font-weight:800;letter-spacing:.14em;
+    color:#32D5FF;border:1px solid rgba(50,213,255,.5);border-radius:999px;
+    padding:4px 12px;margin-bottom:14px}
+  .card h1{margin:0 0 10px;font-size:clamp(28px,6vw,42px);line-height:1.12;
+    background:linear-gradient(92deg,#AD8BFF,#32D5FF);-webkit-background-clip:text;
+    background-clip:text;color:transparent}
+  .card p{margin:0 0 14px;color:#C7D0E4;font-size:16px;line-height:1.55}
+  .card .controls{display:grid;gap:6px;margin:0 auto 22px;max-width:420px;
+    text-align:left;font-size:14.5px;color:#C7D0E4}
+  .card .controls b{color:#F4F6FC}
+  kbd{background:#1C2232;border:1px solid rgba(161,172,194,.4);border-bottom-width:3px;
+    border-radius:6px;padding:1px 7px;font-family:inherit;font-size:13px;color:#F4F6FC}
+  .btn-play{background:linear-gradient(120deg,#8366FF,#5B7CFF);border:none;color:#fff;
+    font-size:19px;font-weight:800;border-radius:999px;padding:15px 42px;cursor:pointer;
+    box-shadow:0 14px 36px rgba(91,124,255,.45);transition:transform .15s ease,opacity .15s}
+  .btn-play:hover:not(:disabled){transform:translateY(-2px)}
+  .btn-play:disabled{opacity:.5;cursor:wait}
+  .final-stats{display:flex;justify-content:center;gap:26px;flex-wrap:wrap;margin:6px 0 22px}
+  .final-stats div{font-size:13px;color:#A1ACC2}
+  .final-stats b{display:block;font-size:30px;color:#32D5FF;font-variant-numeric:tabular-nums}
+
+  /* ---------- Botões de toque ---------- */
+  #touch-controls{position:fixed;inset:auto 0 0 0;z-index:12;display:none;
+    justify-content:space-between;align-items:flex-end;pointer-events:none;
+    padding:0 calc(14px + env(safe-area-inset-right))
+      calc(52px + env(safe-area-inset-bottom)) calc(14px + env(safe-area-inset-left))}
+  .dpad{display:grid;grid-template-columns:repeat(3,56px);grid-template-rows:repeat(3,56px);gap:6px}
+  .touch-btn{pointer-events:auto;background:rgba(21,25,37,.72);color:#F4F6FC;
+    border:1px solid rgba(161,172,194,.45);border-radius:16px;font-size:22px;cursor:pointer;
+    backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);touch-action:none;
+    user-select:none;-webkit-user-select:none}
+  .touch-btn.active{background:rgba(50,213,255,.4);border-color:#32D5FF}
+  #btn-up{grid-area:1/2}#btn-left{grid-area:2/1}#btn-right{grid-area:2/3}#btn-down{grid-area:3/2}
+  #btn-boost{width:76px;height:76px;border-radius:50%;font-size:15px;font-weight:800;
+    background:rgba(131,102,255,.55)}
+  @media (pointer:coarse){#touch-controls{display:flex}#hint{display:none}}
+  @media (max-width:640px){
+    .hud-pill{font-size:13px;padding:6px 10px}
+    #minimap{width:78px;height:78px;top:104px}
+    .card{padding:26px 20px 24px}
+  }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+
+<canvas id="game-canvas" aria-label="Arena 3D do jogo"></canvas>
+<div id="damage-flash"></div>
+
+<div id="hud" aria-live="off">
+  <span class="hud-pill">⭐ Pontos <b id="hud-score">0</b></span>
+  <span class="hud-pill">💎 Cristais <b id="hud-crystals">0</b></span>
+  <span class="hud-pill">❤️ <b id="hud-lives">❤️❤️❤️</b></span>
+  <span class="hud-pill" id="hud-time">⏱ <b id="hud-time-value">90</b>s</span>
+  <span class="hud-pill">Nível <b id="hud-level">1</b></span>
+  <span class="hud-spacer"></span>
+  <button class="hud-btn" id="btn-sound" type="button" title="Ligar/desligar som" aria-label="Ligar ou desligar o som">🔊</button>
+  <button class="hud-btn" id="btn-pause" type="button" title="Pausar (P)" aria-label="Pausar o jogo">⏸</button>
+  <button class="hud-btn" id="btn-restart" type="button" title="Reiniciar" aria-label="Reiniciar o jogo">↻</button>
+</div>
+<canvas id="minimap" width="208" height="208" aria-hidden="true"></canvas>
+<div id="toast" role="status"></div>
+<div id="hint">🎮 <b>WASD</b> ou <b>setas</b> para mover · arraste o mouse para girar a câmera · <b>Shift</b> = turbo · colete 💎 e fuja dos drones!</div>
+
+<div id="touch-controls" aria-label="Controles de toque">
+  <div class="dpad">
+    <button class="touch-btn" id="btn-up" type="button" aria-label="Mover para frente">▲</button>
+    <button class="touch-btn" id="btn-left" type="button" aria-label="Mover para a esquerda">◀</button>
+    <button class="touch-btn" id="btn-right" type="button" aria-label="Mover para a direita">▶</button>
+    <button class="touch-btn" id="btn-down" type="button" aria-label="Mover para trás">▼</button>
+  </div>
+  <button class="touch-btn" id="btn-boost" type="button" aria-label="Turbo">⚡<br>TURBO</button>
+</div>
+
+<section class="overlay" id="start-screen">
+  <div class="card">
+    <span class="badge">PANDORA ASTRA · EXEMPLO JOGÁVEL</span>
+    <h1>Cristais da Arena 3D</h1>
+    <p>Colete o máximo de <b>cristais 💎</b> antes que o tempo acabe — mas fuja dos
+       <b>drones vermelhos</b>: cada encostada custa uma vida. Cada cristal devolve
+       <b>+2 segundos</b>, e o cristal dourado vale <b>300 pontos e +5s</b>!</p>
+    <div class="controls">
+      <span>⌨️ <b>Mover:</b> <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> ou setas (no celular, use os botões na tela)</span>
+      <span>🖱️ <b>Câmera:</b> arraste o mouse (ou o dedo) · rodinha = zoom</span>
+      <span>⚡ <b>Turbo:</b> segure <kbd>Shift</kbd> · <b>Pausar:</b> <kbd>P</kbd></span>
+    </div>
+    <button class="btn-play" id="btn-start" type="button" disabled>Carregando o 3D…</button>
+    <p id="load-error" style="color:#FF647C;margin-top:14px" hidden>
+      Não foi possível carregar o motor 3D (Three.js). Verifique sua conexão e recarregue a página.</p>
+  </div>
+</section>
+
+<section class="overlay" id="end-screen" hidden>
+  <div class="card">
+    <span class="badge">FIM DE JOGO</span>
+    <h1 id="end-title">Tempo esgotado!</h1>
+    <div class="final-stats">
+      <div><b id="final-score">0</b>pontos</div>
+      <div><b id="final-crystals">0</b>cristais</div>
+      <div><b id="final-level">1</b>nível</div>
+      <div><b id="final-best">0</b>recorde</div>
+    </div>
+    <button class="btn-play" id="btn-again" type="button">▶ Jogar de novo</button>
+  </div>
+</section>
+
+<section class="overlay" id="pause-screen" hidden>
+  <div class="card">
+    <span class="badge">PAUSADO</span>
+    <h1>Pausa</h1>
+    <p>Respire. Os drones estão esperando…</p>
+    <button class="btn-play" id="btn-resume" type="button">▶ Continuar</button>
+  </div>
+</section>
+
+<script>
+  // Se o módulo 3D (CDN) não carregar, mostra o erro em vez de travar no "Carregando".
+  setTimeout(function () {
+    if (!window.__pandoraGame3dReady) {
+      document.getElementById("load-error").hidden = false;
+      document.getElementById("btn-start").textContent = "3D indisponível";
+    }
+  }, 10000);
+</script>
+
+<script type="module">
+import * as THREE from "three";
+
+/* =====================================================================
+   Pandora Astra — Exemplo Jogo 3D
+   Arena 3D: colete cristais, fuja dos drones, sobreviva ao relógio.
+   Three.js via CDN (importmap). Tudo neste único arquivo.
+   ===================================================================== */
+
+const $ = (id) => document.getElementById(id);
+const ARENA = 28;            // metade do lado da arena (unidades do mundo)
+const LIMIT = ARENA - 1.4;   // limite de movimento de jogador/drones
+const GAME_TIME = 90;        // segundos iniciais
+const CRYSTALS_ACTIVE = 6;   // cristais simultâneos na arena
+
+/* ---------------- Estado ---------------- */
+const state = {
+  mode: "menu",              // menu | playing | paused | over
+  score: 0, crystals: 0, lives: 3, timeLeft: GAME_TIME, level: 1,
+  invulnerable: 0, shake: 0, elapsed: 0, spawned: 0,
+  sound: true, best: 0,
+};
+try { state.best = +localStorage.getItem("pandora-astra-exemplo-3d-best") || 0; } catch (e) { /* sem storage */ }
+
+const keys = { up: false, down: false, left: false, right: false, boost: false };
+const cam = { yaw: 0, pitch: 0.62, dist: 17, dragging: false, lastX: 0, lastY: 0 };
+
+/* ---------------- Som (WebAudio, sem arquivos) ---------------- */
+let audioCtx = null;
+function ensureAudio() {
+  if (!audioCtx) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (AC) audioCtx = new AC();
+  }
+  if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
+}
+function beep(freq, dur = 0.12, type = "sine", gain = 0.16, when = 0, slideTo = null) {
+  if (!state.sound || !audioCtx) return;
+  const t0 = audioCtx.currentTime + when;
+  const osc = audioCtx.createOscillator();
+  const amp = audioCtx.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq, t0);
+  if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, t0 + dur);
+  amp.gain.setValueAtTime(gain, t0);
+  amp.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+  osc.connect(amp).connect(audioCtx.destination);
+  osc.start(t0); osc.stop(t0 + dur + 0.02);
+}
+const sfx = {
+  collect: () => { beep(880, 0.1, "sine", 0.18); beep(1318, 0.16, "sine", 0.16, 0.07); },
+  golden:  () => [1046, 1318, 1568, 2093].forEach((f, i) => beep(f, 0.16, "triangle", 0.18, i * 0.08)),
+  hit:     () => beep(220, 0.32, "sawtooth", 0.2, 0, 70),
+  level:   () => [523, 659, 784].forEach((f, i) => beep(f, 0.15, "triangle", 0.18, i * 0.09)),
+  start:   () => [392, 523, 659, 784].forEach((f, i) => beep(f, 0.14, "triangle", 0.16, i * 0.08)),
+  over:    () => [659, 523, 392, 262].forEach((f, i) => beep(f, 0.24, "triangle", 0.18, i * 0.16)),
+};
+
+/* ---------------- Cena / renderizador ---------------- */
+const canvas = $("game-canvas");
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x080a10);
+scene.fog = new THREE.Fog(0x080a10, 42, 105);
+
+const camera = new THREE.PerspectiveCamera(58, 1, 0.1, 240);
+
+scene.add(new THREE.HemisphereLight(0x9db8ff, 0x1a1030, 0.85));
+const sun = new THREE.DirectionalLight(0xffffff, 2.1);
+sun.position.set(24, 38, 14);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.left = -38; sun.shadow.camera.right = 38;
+sun.shadow.camera.top = 38; sun.shadow.camera.bottom = -38;
+sun.shadow.camera.far = 110;
+sun.shadow.bias = -0.0004;
+scene.add(sun);
+const glowViolet = new THREE.PointLight(0x8366ff, 260, 70, 1.8);
+glowViolet.position.set(-20, 12, -20); scene.add(glowViolet);
+const glowCyan = new THREE.PointLight(0x32d5ff, 260, 70, 1.8);
+glowCyan.position.set(20, 12, 20); scene.add(glowCyan);
+
+/* ---------------- Arena ---------------- */
+const floor = new THREE.Mesh(
+  new THREE.PlaneGeometry(ARENA * 2 + 14, ARENA * 2 + 14),
+  new THREE.MeshStandardMaterial({ color: 0x101527, roughness: 0.85, metalness: 0.25 })
+);
+floor.rotation.x = -Math.PI / 2;
+floor.receiveShadow = true;
+scene.add(floor);
+
+const grid = new THREE.GridHelper(ARENA * 2, 28, 0x32d5ff, 0x2a3560);
+grid.position.y = 0.02;
+grid.material.transparent = true;
+grid.material.opacity = 0.5;
+scene.add(grid);
+
+// Muro luminoso ao redor da arena
+const wallMat = new THREE.MeshStandardMaterial({
+  color: 0x141b33, roughness: 0.5, metalness: 0.4,
+  emissive: 0x1d3a66, emissiveIntensity: 0.7,
+});
+const trimMat = new THREE.MeshBasicMaterial({ color: 0x32d5ff });
+[[0, -ARENA, ARENA * 2 + 1, 0], [0, ARENA, ARENA * 2 + 1, 0],
+ [-ARENA, 0, 0, ARENA * 2 + 1], [ARENA, 0, 0, ARENA * 2 + 1]].forEach(([x, z, w, d]) => {
+  const wall = new THREE.Mesh(new THREE.BoxGeometry(w || 1, 2.4, d || 1), wallMat);
+  wall.position.set(x, 1.2, z);
+  wall.castShadow = true; wall.receiveShadow = true;
+  scene.add(wall);
+  const trim = new THREE.Mesh(new THREE.BoxGeometry(w ? w : 1.15, 0.14, d ? d : 1.15), trimMat);
+  trim.position.set(x, 2.47, z);
+  scene.add(trim);
+});
+
+// Pilares-obstáculo (colisão circular)
+const pillars = [];
+const pillarMat = new THREE.MeshStandardMaterial({
+  color: 0x1c2442, roughness: 0.4, metalness: 0.55,
+  emissive: 0x2a1a66, emissiveIntensity: 0.55,
+});
+[[-14, -14], [14, -14], [-14, 14], [14, 14], [0, -19], [0, 19], [-19, 0], [19, 0]]
+  .forEach(([x, z]) => {
+    const h = 4.5 + Math.random() * 2.5;
+    const pillar = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.35, h, 8), pillarMat);
+    pillar.position.set(x, h / 2, z);
+    pillar.castShadow = true; pillar.receiveShadow = true;
+    scene.add(pillar);
+    const cap = new THREE.Mesh(new THREE.OctahedronGeometry(0.55),
+      new THREE.MeshBasicMaterial({ color: 0xad8bff }));
+    cap.position.set(x, h + 0.8, z);
+    scene.add(cap);
+    pillars.push({ x, z, r: 1.5, cap, baseY: h + 0.8 });
+  });
+
+// Estrelas / partículas de fundo
+{
+  const count = 700, pos = new Float32Array(count * 3);
+  for (let i = 0; i < count; i++) {
+    const r = 95 + Math.random() * 60, th = Math.random() * Math.PI * 2;
+    const ph = Math.random() * Math.PI * 0.48;
+    pos[i * 3] = r * Math.cos(ph) * Math.cos(th);
+    pos[i * 3 + 1] = 6 + r * Math.sin(ph);
+    pos[i * 3 + 2] = r * Math.cos(ph) * Math.sin(th);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  scene.add(new THREE.Points(geo, new THREE.PointsMaterial({
+    color: 0xaac6ff, size: 0.7, sizeAttenuation: true, transparent: true, opacity: 0.85,
+  })));
+}
+
+/* ---------------- Jogador ---------------- */
+const player = new THREE.Group();
+const playerBody = new THREE.Mesh(
+  new THREE.SphereGeometry(0.78, 28, 22),
+  new THREE.MeshStandardMaterial({ color: 0x2b3a6e, roughness: 0.3, metalness: 0.75 })
+);
+playerBody.castShadow = true;
+player.add(playerBody);
+const playerCore = new THREE.Mesh(
+  new THREE.SphereGeometry(0.34, 20, 16),
+  new THREE.MeshBasicMaterial({ color: 0x32d5ff })
+);
+playerCore.position.set(0, 0.08, 0.62);
+player.add(playerCore);
+const playerRing = new THREE.Mesh(
+  new THREE.TorusGeometry(1.05, 0.09, 12, 40),
+  new THREE.MeshStandardMaterial({
+    color: 0x8366ff, roughness: 0.35, metalness: 0.6,
+    emissive: 0x5b3df0, emissiveIntensity: 0.9,
+  })
+);
+playerRing.rotation.x = Math.PI / 2.35;
+playerRing.castShadow = true;
+player.add(playerRing);
+const playerLight = new THREE.PointLight(0x32d5ff, 30, 13, 1.9);
+playerLight.position.y = 1.2;
+player.add(playerLight);
+player.position.set(0, 1.15, 8);
+scene.add(player);
+const playerVel = new THREE.Vector3();
+
+/* ---------------- Cristais e drones ---------------- */
+const crystalGeo = new THREE.OctahedronGeometry(0.72);
+const crystalMat = new THREE.MeshStandardMaterial({
+  color: 0x32d5ff, roughness: 0.15, metalness: 0.2,
+  emissive: 0x0e7ea6, emissiveIntensity: 1.15, flatShading: true,
+});
+const goldenMat = new THREE.MeshStandardMaterial({
+  color: 0xffc94d, roughness: 0.15, metalness: 0.35,
+  emissive: 0xa66a00, emissiveIntensity: 1.2, flatShading: true,
+});
+const crystals = [];
+
+function randomSpot(minPlayerDist = 7) {
+  for (let tries = 0; tries < 40; tries++) {
+    const x = (Math.random() * 2 - 1) * (LIMIT - 1);
+    const z = (Math.random() * 2 - 1) * (LIMIT - 1);
+    if (Math.hypot(x - player.position.x, z - player.position.z) < minPlayerDist) continue;
+    if (pillars.some((p) => Math.hypot(x - p.x, z - p.z) < p.r + 1.6)) continue;
+    return { x, z };
+  }
+  return { x: 0, z: -LIMIT + 3 };
+}
+
+function spawnCrystal() {
+  state.spawned += 1;
+  const golden = state.spawned % 7 === 0; // a cada 7º cristal nasce um dourado
+  const mesh = new THREE.Mesh(crystalGeo, golden ? goldenMat : crystalMat);
+  const spot = randomSpot();
+  mesh.position.set(spot.x, 1.25, spot.z);
+  mesh.castShadow = true;
+  const light = new THREE.PointLight(golden ? 0xffc94d : 0x32d5ff, 14, 8, 2);
+  mesh.add(light);
+  scene.add(mesh);
+  crystals.push({ mesh, golden, phase: Math.random() * Math.PI * 2 });
+}
+
+const drones = [];
+function makeDrone() {
+  const group = new THREE.Group();
+  const body = new THREE.Mesh(
+    new THREE.SphereGeometry(0.66, 22, 18),
+    new THREE.MeshStandardMaterial({
+      color: 0x4a1220, roughness: 0.35, metalness: 0.7,
+      emissive: 0x7a0f24, emissiveIntensity: 0.55,
+    })
+  );
+  body.castShadow = true;
+  group.add(body);
+  const eye = new THREE.Mesh(new THREE.SphereGeometry(0.24, 16, 12),
+    new THREE.MeshBasicMaterial({ color: 0xff3355 }));
+  eye.position.set(0, 0.05, 0.55);
+  group.add(eye);
+  const ring = new THREE.Mesh(
+    new THREE.TorusGeometry(0.95, 0.07, 10, 36),
+    new THREE.MeshStandardMaterial({
+      color: 0xff647c, roughness: 0.4, metalness: 0.5,
+      emissive: 0xa6122e, emissiveIntensity: 0.9,
+    })
+  );
+  ring.rotation.x = Math.PI / 2;
+  ring.castShadow = true;
+  group.add(ring);
+  const light = new THREE.PointLight(0xff3355, 16, 9, 2);
+  group.add(light);
+  scene.add(group);
+  return { group, ring, phase: Math.random() * Math.PI * 2,
+           wobble: 0.6 + Math.random() * 0.9 };
+}
+function spawnDrone() {
+  const drone = makeDrone();
+  const angle = Math.random() * Math.PI * 2;
+  drone.group.position.set(
+    THREE.MathUtils.clamp(player.position.x + Math.cos(angle) * 24, -LIMIT, LIMIT),
+    1.5,
+    THREE.MathUtils.clamp(player.position.z + Math.sin(angle) * 24, -LIMIT, LIMIT)
+  );
+  drones.push(drone);
+}
+
+/* ---------------- HUD / telas ---------------- */
+function updateHud() {
+  $("hud-score").textContent = state.score;
+  $("hud-crystals").textContent = state.crystals;
+  $("hud-lives").textContent = "❤️".repeat(Math.max(0, state.lives)) || "—";
+  const t = Math.max(0, Math.ceil(state.timeLeft));
+  $("hud-time-value").textContent = t;
+  $("hud-time").classList.toggle("urgent", state.mode === "playing" && t <= 10);
+  $("hud-level").textContent = state.level;
+}
+let toastTimer = null;
+function toast(text) {
+  const el = $("toast");
+  el.textContent = text;
+  el.style.opacity = "1";
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.style.opacity = "0"; }, 1400);
+}
+function scorePop(worldPos, text, color) {
+  const v = worldPos.clone().project(camera);
+  if (v.z > 1) return;
+  const el = document.createElement("div");
+  el.className = "score-pop";
+  el.textContent = text;
+  if (color) el.style.color = color;
+  el.style.left = ((v.x * 0.5 + 0.5) * window.innerWidth) + "px";
+  el.style.top = ((-v.y * 0.5 + 0.5) * window.innerHeight) + "px";
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 920);
+}
+
+function resetWorld() {
+  crystals.forEach((c) => scene.remove(c.mesh));
+  crystals.length = 0;
+  drones.forEach((d) => scene.remove(d.group));
+  drones.length = 0;
+  player.position.set(0, 1.15, 8);
+  player.rotation.set(0, Math.PI, 0);
+  playerVel.set(0, 0, 0);
+  cam.yaw = 0; cam.pitch = 0.62; cam.dist = 17;
+  state.score = 0; state.crystals = 0; state.lives = 3;
+  state.timeLeft = GAME_TIME; state.level = 1;
+  state.invulnerable = 0; state.shake = 0; state.spawned = 0;
+  for (let i = 0; i < CRYSTALS_ACTIVE; i++) spawnCrystal();
+  spawnDrone(); spawnDrone(); spawnDrone();
+  updateHud();
+}
+
+function startGame() {
+  ensureAudio();
+  resetWorld();
+  state.mode = "playing";
+  $("start-screen").hidden = true;
+  $("end-screen").hidden = true;
+  $("pause-screen").hidden = true;
+  sfx.start();
+  toast("Colete os cristais! 💎");
+}
+function endGame(reason) {
+  state.mode = "over";
+  if (state.score > state.best) {
+    state.best = state.score;
+    try { localStorage.setItem("pandora-astra-exemplo-3d-best", String(state.best)); } catch (e) { /* ok */ }
+  }
+  $("end-title").textContent = reason === "lives"
+    ? "Os drones te pegaram! 🤖" : "Tempo esgotado! ⏱";
+  $("final-score").textContent = state.score;
+  $("final-crystals").textContent = state.crystals;
+  $("final-level").textContent = state.level;
+  $("final-best").textContent = state.best;
+  $("end-screen").hidden = false;
+  sfx.over();
+  updateHud();
+}
+function setPaused(paused) {
+  if (paused && state.mode === "playing") {
+    state.mode = "paused";
+    $("pause-screen").hidden = false;
+  } else if (!paused && state.mode === "paused") {
+    state.mode = "playing";
+    $("pause-screen").hidden = true;
+  }
+}
+
+/* ---------------- Controles ---------------- */
+const KEYMAP = {
+  KeyW: "up", ArrowUp: "up", KeyS: "down", ArrowDown: "down",
+  KeyA: "left", ArrowLeft: "left", KeyD: "right", ArrowRight: "right",
+  ShiftLeft: "boost", ShiftRight: "boost",
+};
+window.addEventListener("keydown", (e) => {
+  if (KEYMAP[e.code]) { keys[KEYMAP[e.code]] = true; e.preventDefault(); }
+  if (e.code === "KeyP" || e.code === "Escape") {
+    if (state.mode === "playing") setPaused(true);
+    else if (state.mode === "paused") setPaused(false);
+  }
+  if ((e.code === "Space" || e.code === "Enter") && state.mode !== "playing") {
+    e.preventDefault();
+    if (state.mode === "paused") setPaused(false);
+    else startGame();
+  }
+});
+window.addEventListener("keyup", (e) => {
+  if (KEYMAP[e.code]) keys[KEYMAP[e.code]] = false;
+});
+window.addEventListener("blur", () => {
+  Object.keys(keys).forEach((k) => { keys[k] = false; });
+  if (state.mode === "playing") setPaused(true);
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && state.mode === "playing") setPaused(true);
+});
+
+// Arrastar gira a câmera; rodinha dá zoom
+canvas.addEventListener("pointerdown", (e) => {
+  cam.dragging = true; cam.lastX = e.clientX; cam.lastY = e.clientY;
+  canvas.setPointerCapture(e.pointerId);
+  canvas.classList.add("dragging");
+});
+canvas.addEventListener("pointermove", (e) => {
+  if (!cam.dragging) return;
+  cam.yaw -= (e.clientX - cam.lastX) * 0.0052;
+  cam.pitch = THREE.MathUtils.clamp(cam.pitch + (e.clientY - cam.lastY) * 0.004, 0.18, 1.25);
+  cam.lastX = e.clientX; cam.lastY = e.clientY;
+});
+const endDrag = () => { cam.dragging = false; canvas.classList.remove("dragging"); };
+canvas.addEventListener("pointerup", endDrag);
+canvas.addEventListener("pointercancel", endDrag);
+canvas.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  cam.dist = THREE.MathUtils.clamp(cam.dist + Math.sign(e.deltaY) * 1.6, 10, 26);
+}, { passive: false });
+
+// Botões de toque (pressionar e segurar)
+[["btn-up", "up"], ["btn-down", "down"], ["btn-left", "left"],
+ ["btn-right", "right"], ["btn-boost", "boost"]].forEach(([id, key]) => {
+  const btn = $(id);
+  const on = (e) => { e.preventDefault(); keys[key] = true; btn.classList.add("active"); };
+  const off = (e) => { e.preventDefault(); keys[key] = false; btn.classList.remove("active"); };
+  btn.addEventListener("pointerdown", on);
+  btn.addEventListener("pointerup", off);
+  btn.addEventListener("pointerleave", off);
+  btn.addEventListener("pointercancel", off);
+  btn.addEventListener("contextmenu", (e) => e.preventDefault());
+});
+
+$("btn-start").addEventListener("click", startGame);
+$("btn-again").addEventListener("click", startGame);
+$("btn-resume").addEventListener("click", () => setPaused(false));
+$("btn-pause").addEventListener("click", () =>
+  setPaused(state.mode === "playing"));
+$("btn-restart").addEventListener("click", startGame);
+$("btn-sound").addEventListener("click", () => {
+  state.sound = !state.sound;
+  $("btn-sound").textContent = state.sound ? "🔊" : "🔇";
+  if (state.sound) { ensureAudio(); sfx.collect(); }
+});
+
+/* ---------------- Minimapa ---------------- */
+const minimap = $("minimap").getContext("2d");
+function drawMinimap() {
+  const S = 208, mid = S / 2, scale = (S / 2 - 8) / ARENA;
+  minimap.clearRect(0, 0, S, S);
+  minimap.strokeStyle = "rgba(50,213,255,.55)";
+  minimap.lineWidth = 3;
+  minimap.strokeRect(mid - ARENA * scale, mid - ARENA * scale,
+                     ARENA * 2 * scale, ARENA * 2 * scale);
+  const dot = (x, z, r, color) => {
+    minimap.fillStyle = color;
+    minimap.beginPath();
+    minimap.arc(mid + x * scale, mid + z * scale, r, 0, Math.PI * 2);
+    minimap.fill();
+  };
+  pillars.forEach((p) => dot(p.x, p.z, 5, "rgba(173,139,255,.7)"));
+  crystals.forEach((c) => dot(c.mesh.position.x, c.mesh.position.z,
+                               c.golden ? 7 : 5, c.golden ? "#FFC94D" : "#32D5FF"));
+  drones.forEach((d) => dot(d.group.position.x, d.group.position.z, 6, "#FF3355"));
+  dot(player.position.x, player.position.z, 7, "#FFFFFF");
+}
+
+/* ---------------- Lógica do jogo ---------------- */
+function pushOutOfPillars(pos, radius) {
+  pillars.forEach((p) => {
+    const dx = pos.x - p.x, dz = pos.z - p.z;
+    const dist = Math.hypot(dx, dz), min = p.r + radius;
+    if (dist > 0.001 && dist < min) {
+      pos.x = p.x + (dx / dist) * min;
+      pos.z = p.z + (dz / dist) * min;
+    }
+  });
+  pos.x = THREE.MathUtils.clamp(pos.x, -LIMIT, LIMIT);
+  pos.z = THREE.MathUtils.clamp(pos.z, -LIMIT, LIMIT);
+}
+
+function collectCrystal(index) {
+  const crystal = crystals[index];
+  const pos = crystal.mesh.position.clone();
+  scene.remove(crystal.mesh);
+  crystals.splice(index, 1);
+  state.crystals += 1;
+  if (crystal.golden) {
+    state.score += 300;
+    state.timeLeft = Math.min(99, state.timeLeft + 5);
+    scorePop(pos, "+300 ⏱+5s", "#FFC94D");
+    sfx.golden();
+  } else {
+    state.score += 100;
+    state.timeLeft = Math.min(99, state.timeLeft + 2);
+    scorePop(pos, "+100");
+    sfx.collect();
+  }
+  spawnCrystal();
+  const newLevel = Math.floor(state.crystals / 5) + 1;
+  if (newLevel > state.level) {
+    state.level = newLevel;
+    sfx.level();
+    if (state.level % 3 === 0 && state.lives < 5) {
+      state.lives += 1;
+      toast("Nível " + state.level + "! ❤️ Vida extra!");
+    } else {
+      toast("Nível " + state.level + "! Os drones aceleraram! 🤖");
+    }
+    if (drones.length < Math.min(2 + state.level, 7)) spawnDrone();
+  }
+  updateHud();
+}
+
+function hitByDrone(drone) {
+  state.lives -= 1;
+  state.invulnerable = 1.7;
+  state.shake = 0.55;
+  sfx.hit();
+  const flash = $("damage-flash");
+  flash.style.opacity = "1";
+  setTimeout(() => { flash.style.opacity = "0"; }, 160);
+  // Empurrão para longe do drone
+  const dx = player.position.x - drone.group.position.x;
+  const dz = player.position.z - drone.group.position.z;
+  const len = Math.hypot(dx, dz) || 1;
+  playerVel.x += (dx / len) * 17;
+  playerVel.z += (dz / len) * 17;
+  toast(state.lives > 0 ? "Ai! ❤️ Restam " + state.lives : "Ai! 💥");
+  updateHud();
+  if (state.lives <= 0) endGame("lives");
+}
+
+function updateGame(dt) {
+  state.elapsed += dt;
+  state.timeLeft -= dt;
+  if (state.timeLeft <= 0) { state.timeLeft = 0; updateHud(); endGame("time"); return; }
+  state.invulnerable = Math.max(0, state.invulnerable - dt);
+
+  // Movimento relativo à câmera
+  const fwdX = -Math.sin(cam.yaw), fwdZ = -Math.cos(cam.yaw);
+  const rightX = Math.cos(cam.yaw), rightZ = -Math.sin(cam.yaw);
+  let ix = 0, iz = 0;
+  if (keys.up) { ix += fwdX; iz += fwdZ; }
+  if (keys.down) { ix -= fwdX; iz -= fwdZ; }
+  if (keys.right) { ix += rightX; iz += rightZ; }
+  if (keys.left) { ix -= rightX; iz -= rightZ; }
+  const inputLen = Math.hypot(ix, iz);
+  const speed = keys.boost ? 17.5 : 11;
+  const targetX = inputLen > 0 ? (ix / inputLen) * speed : 0;
+  const targetZ = inputLen > 0 ? (iz / inputLen) * speed : 0;
+  const blend = 1 - Math.exp(-dt * 7);
+  playerVel.x += (targetX - playerVel.x) * blend;
+  playerVel.z += (targetZ - playerVel.z) * blend;
+  player.position.x += playerVel.x * dt;
+  player.position.z += playerVel.z * dt;
+  pushOutOfPillars(player.position, 0.85);
+
+  // Visual do jogador: flutua, gira para a direção, pisca invulnerável
+  const velLen = Math.hypot(playerVel.x, playerVel.z);
+  player.position.y = 1.15 + Math.sin(state.elapsed * 3.2) * 0.13;
+  if (velLen > 0.8) {
+    const targetYaw = Math.atan2(playerVel.x, playerVel.z);
+    let diff = targetYaw - player.rotation.y;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    player.rotation.y += diff * Math.min(1, dt * 10);
+  }
+  player.rotation.x = THREE.MathUtils.clamp(velLen * 0.012, 0, 0.24);
+  playerRing.rotation.z += dt * (2 + velLen * 0.35);
+  player.visible = state.invulnerable <= 0 ||
+    Math.floor(state.elapsed * 14) % 2 === 0;
+
+  // Cristais: giram, flutuam e são coletados por proximidade
+  for (let i = crystals.length - 1; i >= 0; i--) {
+    const c = crystals[i];
+    c.mesh.rotation.y += dt * 2.4;
+    c.mesh.position.y = 1.25 + Math.sin(state.elapsed * 2.6 + c.phase) * 0.28;
+    const d = Math.hypot(c.mesh.position.x - player.position.x,
+                         c.mesh.position.z - player.position.z);
+    if (d < 1.75) collectCrystal(i);
+  }
+
+  // Drones perseguem o jogador (mais rápidos a cada nível)
+  const droneSpeed = Math.min(5.1 + state.level * 0.5, 9.6);
+  drones.forEach((drone, i) => {
+    const pos = drone.group.position;
+    const wob = Math.sin(state.elapsed * drone.wobble + drone.phase) * 2.2;
+    const tx = player.position.x + Math.cos(drone.phase) * wob * 0.4;
+    const tz = player.position.z + Math.sin(drone.phase) * wob * 0.4;
+    const dx = tx - pos.x, dz = tz - pos.z;
+    const dist = Math.hypot(dx, dz) || 1;
+    pos.x += (dx / dist) * droneSpeed * dt;
+    pos.z += (dz / dist) * droneSpeed * dt;
+    // Separação entre drones
+    drones.forEach((other, j) => {
+      if (i === j) return;
+      const sx = pos.x - other.group.position.x;
+      const sz = pos.z - other.group.position.z;
+      const sd = Math.hypot(sx, sz);
+      if (sd > 0.001 && sd < 2.1) {
+        pos.x += (sx / sd) * dt * 3;
+        pos.z += (sz / sd) * dt * 3;
+      }
+    });
+    pushOutOfPillars(pos, 0.8);
+    pos.y = 1.5 + Math.sin(state.elapsed * 4 + drone.phase) * 0.18;
+    drone.group.rotation.y = Math.atan2(dx, dz);
+    drone.ring.rotation.z += dt * 5;
+    const hitDist = Math.hypot(pos.x - player.position.x, pos.z - player.position.z);
+    if (hitDist < 1.55 && state.invulnerable <= 0 && state.mode === "playing") {
+      hitByDrone(drone);
+    }
+  });
+
+  // Topos dos pilares giram
+  pillars.forEach((p, i) => {
+    p.cap.rotation.y += dt * 1.6;
+    p.cap.position.y = p.baseY + Math.sin(state.elapsed * 2 + i) * 0.18;
+  });
+
+  updateHud();
+}
+
+/* ---------------- Câmera e loop ---------------- */
+const camTarget = new THREE.Vector3();
+const camPos = new THREE.Vector3(0, 14, 26);
+function updateCamera(dt) {
+  const menuOrbit = state.mode === "menu" || state.mode === "over";
+  const yaw = menuOrbit ? state.elapsed * 0.12 : cam.yaw;
+  const pitch = menuOrbit ? 0.72 : cam.pitch;
+  const dist = menuOrbit ? 30 : cam.dist;
+  const focus = menuOrbit
+    ? camTarget.set(0, 1.4, 0)
+    : camTarget.set(player.position.x, 1.6, player.position.z);
+  const desired = new THREE.Vector3(
+    focus.x + Math.sin(yaw) * Math.cos(pitch) * dist,
+    focus.y + Math.sin(pitch) * dist,
+    focus.z + Math.cos(yaw) * Math.cos(pitch) * dist
+  );
+  camPos.lerp(desired, 1 - Math.exp(-dt * (menuOrbit ? 2.2 : 6)));
+  camera.position.copy(camPos);
+  if (state.shake > 0) {
+    state.shake = Math.max(0, state.shake - dt);
+    const s = state.shake * 0.55;
+    camera.position.x += (Math.random() - 0.5) * s;
+    camera.position.y += (Math.random() - 0.5) * s;
+  }
+  camera.lookAt(focus);
+  const targetFov = keys.boost && state.mode === "playing" ? 66 : 58;
+  if (Math.abs(camera.fov - targetFov) > 0.1) {
+    camera.fov += (targetFov - camera.fov) * Math.min(1, dt * 6);
+    camera.updateProjectionMatrix();
+  }
+}
+
+function resize() {
+  const w = window.innerWidth, h = window.innerHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+}
+window.addEventListener("resize", resize);
+resize();
+
+resetWorld();
+state.mode = "menu";
+const clock = new THREE.Clock();
+function loop() {
+  requestAnimationFrame(loop);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (state.mode === "playing") updateGame(dt);
+  else state.elapsed += dt; // menu/fim: arena viva atrás da tela
+  if (state.mode !== "playing") {
+    crystals.forEach((c) => {
+      c.mesh.rotation.y += dt * 2.4;
+      c.mesh.position.y = 1.25 + Math.sin(state.elapsed * 2.6 + c.phase) * 0.28;
+    });
+    player.position.y = 1.15 + Math.sin(state.elapsed * 3.2) * 0.13;
+    playerRing.rotation.z += dt * 2;
+    player.visible = true;
+  }
+  updateCamera(dt);
+  drawMinimap();
+  renderer.render(scene, camera);
+}
+loop();
+
+window.__pandoraGame3dReady = true;
+const startBtn = $("btn-start");
+startBtn.disabled = false;
+startBtn.textContent = "▶ Jogar agora";
+</script>
+</body>
+</html>

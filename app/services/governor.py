@@ -142,7 +142,7 @@ def measure(data_dir: Path) -> dict:
     queues: dict[str, int] = {}
     try:
         from .. import db
-        for row in db.query("SELECT status, COUNT(*) AS n FROM jobs GROUP BY status"):
+        for row in db.query_all("SELECT status, COUNT(*) AS n FROM jobs GROUP BY status"):
             queues[row["status"]] = int(row["n"])
     except Exception:
         queues = {}

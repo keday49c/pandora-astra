@@ -33,6 +33,16 @@ CREATE TABLE IF NOT EXISTS users (
     blocked_reason TEXT NOT NULL DEFAULT '',
     terms_accepted_at TEXT,
     terms_version TEXT,
+    bio TEXT NOT NULL DEFAULT '',
+    avatar_path TEXT,
+    pending_email TEXT,
+    email_change_token_hash TEXT,
+    email_change_expires_at TEXT,
+    language TEXT NOT NULL DEFAULT 'pt-BR',
+    theme TEXT NOT NULL DEFAULT 'dark',
+    ai_tone TEXT NOT NULL DEFAULT 'amigavel',
+    default_mode TEXT NOT NULL DEFAULT 'balanced',
+    updated_at TEXT,
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS workspaces (
@@ -278,6 +288,16 @@ _ADDED_COLUMNS = {
         ("blocked_reason", "TEXT NOT NULL DEFAULT ''"),
         ("terms_accepted_at", "TEXT"),
         ("terms_version", "TEXT"),
+        ("bio", "TEXT NOT NULL DEFAULT ''"),
+        ("avatar_path", "TEXT"),
+        ("pending_email", "TEXT"),
+        ("email_change_token_hash", "TEXT"),
+        ("email_change_expires_at", "TEXT"),
+        ("language", "TEXT NOT NULL DEFAULT 'pt-BR'"),
+        ("theme", "TEXT NOT NULL DEFAULT 'dark'"),
+        ("ai_tone", "TEXT NOT NULL DEFAULT 'amigavel'"),
+        ("default_mode", "TEXT NOT NULL DEFAULT 'balanced'"),
+        ("updated_at", "TEXT"),
     ],
     "plans": [
         ("price_usd_cents", "INTEGER"),

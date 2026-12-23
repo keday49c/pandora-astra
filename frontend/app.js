@@ -41,6 +41,9 @@ const CHECKOUT_CONFIG = {
 /* Preços aprovados pelo David em 2026-12-23 (centavos BRL/mês).
    Usados como catálogo visual; preço/cotas vindos da API têm prioridade. */
 const PLAN_CATALOG = [
+  { id: "free", name: "Free", price_brl_cents: 0,
+    daily_ai_messages: 5, max_projects: 1, storage_bytes: 20 * 1024 ** 2,
+    tagline: "Para testar a Pandora Astra, sem pagar nada" },
   { id: "starter", name: "Starter", price_brl_cents: 1990,
     daily_ai_messages: 20, max_projects: 3, storage_bytes: 100 * 1024 ** 2,
     tagline: "Para começar a criar com IA" },
@@ -66,6 +69,9 @@ const SERVICE_CONFIG = {
     prompt: "Escreva um documento sobre: " },
   game: { kind: "game", label: "Criar jogo 2D", icon: "◆", endpoint: `${API}/builder/generate`,
     prompt: "Crie um jogo 2D jogável no navegador: descreva o tema, as regras e os controles. " },
+  game3d: { kind: "game3d", label: "Criar jogo 3D", icon: "3D", endpoint: `${API}/builder/generate`,
+    prompt: "Crie um jogo 3D jogável no navegador: descreva o gênero (corrida, plataforma 3D, " +
+      "arena/tiro ou exploração), o tema e os controles (teclado, mouse ou toque). " },
   automation: { label: "Automação", icon: "↻", endpoint: null,
     prompt: "Crie uma automação para: descreva a tarefa repetitiva, a entrada e o resultado esperado. " },
 };
@@ -231,6 +237,7 @@ $("#theme-toggle").addEventListener("click", () => {
 const AUTH_VIEWS = ["#login-view", "#register-view", "#reset-view", "#recovery-view"];
 function showOnly(viewSel) {
   for (const sel of AUTH_VIEWS) { const el = $(sel); if (el) el.hidden = sel !== viewSel; }
+  const legal = $("#legal-view"); if (legal) legal.hidden = true;
   $("#shell").hidden = viewSel !== null;
 }
 function bindShowPassword(checkboxSel, inputSels) {
@@ -257,7 +264,7 @@ $("#login-form").addEventListener("submit", async (ev) => {
     okEl.textContent = "Entrando…"; okEl.hidden = false;
     history.replaceState(null, "", "/");
     if (!(await boot())) {
-      errEl.textContent = "Login aceito, mas a sessão não foi mantida neste navegador. Tente entrar de novo; se continuar, peça um link de redefinição ao suporte.";
+      errEl.textContent = "Login aceito, mas a sessão não foi mantida neste navegador. Tente entrar de novo; se continuar, peça um link em Esqueci minha senha.";
       errEl.hidden = false; okEl.hidden = true;
     }
   } catch (err) {
@@ -273,6 +280,10 @@ $("#register-form").addEventListener("submit", async (ev) => {
   if (registerSubmitting) return; // duplo clique/Enter não reenvia
   const errEl = $("#register-error"), okEl = $("#register-ok"), btn = $("#register-submit");
   errEl.hidden = true; okEl.hidden = true;
+  if (!$("#register-accept-terms")?.checked) {
+    errEl.textContent = "Aceite os Termos de Uso e a Política de Privacidade para criar a conta.";
+    errEl.hidden = false; return;
+  }
   const password = $("#register-password").value;
   if (password !== $("#register-password-confirm").value) {
     errEl.textContent = "As senhas não conferem. Digite a mesma senha nos dois campos.";
@@ -282,7 +293,7 @@ $("#register-form").addEventListener("submit", async (ev) => {
   try {
     await api("/api/v1/auth/register", {
       method: "POST",
-      body: JSON.stringify({ name: $("#register-name").value.trim(), email: $("#register-email").value.trim(), password }),
+      body: JSON.stringify({ name: $("#register-name").value.trim(), email: $("#register-email").value.trim(), password, accept_terms: true }),
     });
     okEl.textContent = "Conta criada. Entrando…"; okEl.hidden = false;
     history.replaceState(null, "", "/");
@@ -293,7 +304,7 @@ $("#register-form").addEventListener("submit", async (ev) => {
   } catch (err) {
     if (err.status === 409 && (await boot())) return; // já logado: entra direto
     errEl.textContent = err.status === 409
-      ? "Já existe conta com este e-mail. Entre pela tela de login — ou peça um link de redefinição ao suporte."
+      ? "Já existe conta com este e-mail. Entre pela tela de login — ou peça um link em Esqueci minha senha."
       : err.message;
     errEl.hidden = false;
   } finally {
@@ -301,6 +312,7 @@ $("#register-form").addEventListener("submit", async (ev) => {
   }
 });
 
+$("#user-chip")?.addEventListener("click", () => navigate("profile"));
 $("#btn-logout").addEventListener("click", async () => {
   await api("/api/v1/auth/logout", { method: "POST" }).catch(() => {});
   location.href = "/entrar";
@@ -313,6 +325,7 @@ function showSkeleton() {
     <div class="cards">${"<div class=\"skeleton skeleton-card\"></div>".repeat(6)}</div></div>`;
 }
 function navigate(view, params = {}) {
+  if (view !== "admin" && typeof stopAdminRefresh === "function") stopAdminRefresh();
   state.view = view;
   Object.assign(state, params);
   $("#content").classList.toggle("content-chat", view === "chat");
@@ -327,7 +340,7 @@ function navigate(view, params = {}) {
     home: renderHome, code: renderCode, conversations: renderConversations, chat: renderChat,
     projects: renderProjects, project: renderProject, tasks: renderTasks,
     artifacts: renderArtifacts, artifact: renderArtifact,
-    usage: renderUsage, plans: renderPlans, settings: renderSettings,
+    usage: renderUsage, plans: renderPlans, settings: renderSettings, admin: renderAdmin, profile: renderProfile,
   };
   (renderers[view] || renderHome)().catch((err) => {
     toast(err.message);
@@ -346,6 +359,12 @@ $("#mobile-menu").addEventListener("click", () =>
   $("#sidebar").classList.toggle("open"));
 $("#btn-new-chat").addEventListener("click", () => newConversation());
 $("#bottom-create").addEventListener("click", () => navigate("home"));
+/* Jogo 3D visível na sidebar e na bottom-nav: inicia o serviço game3d. */
+["#nav-game3d", "#bottom-game3d"].forEach((sel) =>
+  $(sel)?.addEventListener("click", () => {
+    $("#sidebar").classList.remove("open");
+    startService("game3d").catch((e) => toast(e.message));
+  }));
 
 async function newConversation(firstMessage) {
   const { conversation } = await api("/api/v1/conversations", {
@@ -666,12 +685,21 @@ async function renderHome() {
             <span class="service-text"><strong>Criar jogo 2D</strong>
             <span>Jogo jogável direto no navegador.</span></span>
           </button>
+          <button class="service-card service-code" type="button" data-service="game3d">
+            <span class="service-icon" aria-hidden="true">3D</span>
+            <span class="service-text"><strong>Criar jogo 3D</strong>
+            <span>Mundo 3D jogável no navegador, com teclado, mouse ou toque.
+              Veja o preview e baixe o ZIP.</span></span>
+          </button>
           <button class="service-card" type="button" data-service="automation">
             <span class="service-icon" aria-hidden="true">↻</span>
             <span class="service-text"><strong>Automação</strong>
             <span>Automatize tarefas repetitivas do dia a dia.</span></span>
           </button>
         </div>
+        <a class="btn btn-primary game3d-example-link" href="/assets/exemplo-jogo-3d/index.html"
+           target="_blank" rel="noopener">▶ Jogar o exemplo 3D</a>
+        <p class="muted small game3d-example-hint">Arena 3D jogável no navegador: colete os cristais e fuja dos drones.</p>
       </section>
     </section>
     <h2 class="section-title">Projetos recentes</h2>
@@ -747,6 +775,7 @@ async function renderCode() {
         ${[["Site institucional", "Um site institucional moderno com página inicial, serviços, sobre e contato."],
            ["Loja virtual", "Uma loja virtual com vitrine de produtos, carrinho e checkout."],
            ["Jogo 2D", "Um jogo 2D jogável no navegador, com pontuação e fases."],
+           ["Jogo 3D", "Um jogo 3D jogável no navegador (corrida, plataforma 3D, arena/tiro ou exploração), com controles de teclado, mouse ou toque e pontuação."],
            ["Automação", "Uma automação que organize tarefas repetitivas e gere um relatório."],
            ["Aplicativo web", "Um aplicativo web com login, painel e cadastro de itens."]]
           .map(([label, prompt]) =>
@@ -1951,7 +1980,7 @@ async function renderPlans() {
     ["Mensagens de IA por dia", (p) => fmtNum(p.daily_ai_messages)],
     ["Projetos", (p) => "Até " + fmtNum(p.max_projects)],
     ["Armazenamento", (p) => fmtBytes(p.storage_bytes)],
-    ["Programação, sites, documentos, jogos e automações", () => "✓"],
+    ["Programação, sites, documentos, jogos 2D e 3D e automações", () => "✓"],
     ["Editor com preview e download em ZIP", () => "✓"],
   ];
   $("#content").innerHTML = `
@@ -1972,11 +2001,11 @@ async function renderPlans() {
           <li><strong>${fmtNum(p.daily_ai_messages)}</strong> mensagens de IA por dia</li>
           <li>Até <strong>${fmtNum(p.max_projects)}</strong> projetos</li>
           <li><strong>${fmtBytes(p.storage_bytes)}</strong> de armazenamento</li>
-          <li>Programação, sites, documentos, jogos e automações</li>
+          <li>Programação, sites, documentos, jogos 2D e 3D e automações</li>
         </ul>
-        <button class="btn ${p.is_current ? "" : "btn-primary"} btn-block" type="button"
-          data-checkout="${p.id}" ${p.is_current ? "disabled" : ""}>
-          ${p.is_current ? "Plano atual" : "Assinar " + esc(p.name)}</button>
+        <button class="btn ${p.is_current || p.id === "free" ? "" : "btn-primary"} btn-block" type="button"
+          data-checkout="${p.id}" ${p.is_current || p.id === "free" ? "disabled" : ""}>
+          ${p.is_current ? "Plano atual" : p.id === "free" ? "Incluído no cadastro" : "Assinar " + esc(p.name)}</button>
       </article>`).join("")}
     </div>
     <h3 class="section-title">Comparar cotas</h3>
@@ -1990,15 +2019,17 @@ async function renderPlans() {
           plans.map((p) => `<td class="${p.featured ? "featured-col" : ""}">${esc(value(p))}</td>`).join("")
         }</tr>`).join("")}
         <tr><td></td>${plans.map((p) => `<td class="${p.featured ? "featured-col" : ""}">
-          <button class="btn btn-sm ${p.is_current ? "" : "btn-primary"}" type="button"
-            data-checkout="${p.id}" ${p.is_current ? "disabled" : ""}>
-            ${p.is_current ? "Atual" : "Assinar"}</button></td>`).join("")}</tr>
+          <button class="btn btn-sm ${p.is_current || p.id === "free" ? "" : "btn-primary"}" type="button"
+            data-checkout="${p.id}" ${p.is_current || p.id === "free" ? "disabled" : ""}>
+            ${p.is_current ? "Atual" : p.id === "free" ? "Grátis" : "Assinar"}</button></td>`).join("")}</tr>
         </tbody>
       </table>
     </div>
     <p class="muted small plans-note">Pagamento processado com segurança pelo
       Mercado Pago (Pix, boleto e cartão) ou Stripe (cartão). A assinatura só é
-      ativada após a confirmação do pagamento pelo provedor.</p>`;
+      ativada após a confirmação do pagamento pelo provedor.<br>
+      Dúvidas ou cancelamento: <a href="mailto:usaesuporte@gmail.com">usaesuporte@gmail.com</a> ·
+      <a href="/termos">Termos de Uso</a> · <a href="/privacidade">Privacidade</a></p>`;
   document.querySelectorAll("[data-checkout]").forEach((b) =>
     b.addEventListener("click", () => {
       const plan = plans.find((p) => p.id === b.dataset.checkout);
@@ -2036,6 +2067,7 @@ async function renderSettings() {
         <span class="badge">${esc(state.user.role)}</span>
         <span class="badge">plano ${esc(state.user.plan_id)}</span></p>
         <p class="muted small">Workspace: ${esc(state.workspace?.name || "—")}</p>
+        <button class="btn btn-primary" id="settings-profile" type="button">Abrir meu perfil</button>
         <button class="btn" id="settings-theme" type="button">Alternar tema claro/escuro</button>
       </div>
       <div class="stat-card">
@@ -2057,6 +2089,13 @@ async function renderSettings() {
         <p class="muted small" id="resources-box">Medindo CPU, RAM, GPU, disco e filas…</p>
       </div>` : ""}
       <div class="stat-card">
+        <h3>Ajuda e suporte</h3>
+        <p class="muted small">Fale com a gente: <a href="mailto:usaesuporte@gmail.com">usaesuporte@gmail.com</a><br>
+          <button class="btn btn-sm" data-feedback type="button">Reclamações e Sugestões</button><br>
+          <a href="/termos">Termos de Uso</a> · <a href="/privacidade">Política de Privacidade</a></p>
+        ${state.user.role === "OWNER" ? `<button class="btn btn-primary" id="settings-admin" type="button">Abrir Painel Admin</button>` : ""}
+      </div>
+      <div class="stat-card">
         <h3>Pagamentos</h3>
         <p class="muted small">
           Mercado Pago: ${status.billing.mercadopago_configured ? "configurado" : "não configurado"}<br>
@@ -2077,7 +2116,9 @@ async function renderSettings() {
         <div><button class="btn btn-primary" type="submit">Adicionar memória</button></div>
       </form>
     </section>`;
+  $("#settings-profile")?.addEventListener("click", () => navigate("profile"));
   $("#settings-theme").addEventListener("click", () => $("#theme-toggle").click());
+  $("#settings-admin")?.addEventListener("click", () => navigate("admin"));
   $("#memory-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const input = $("#memory-input");
@@ -2235,20 +2276,745 @@ document.addEventListener("click", (e) => {
   if (!e.target.closest(".search-box")) $("#search-results").hidden = true;
 });
 
+/* ---------- Suporte, Termos, Privacidade e Painel Admin ---------- */
+const SUPPORT_EMAIL = "usaesuporte@gmail.com";
+const supportLink = `<a href="mailto:${SUPPORT_EMAIL}">${SUPPORT_EMAIL}</a>`;
+
+function legalHtml(kind) {
+  const support = `<a href="mailto:${SUPPORT_EMAIL}">${SUPPORT_EMAIL}</a>`;
+  if (kind === "privacidade") return `
+    <p><a href="/">← Voltar</a></p>
+    <h1>Política de Privacidade</h1>
+    <p class="muted">Pandora Astra · Vigência: 23 de dezembro de 2026 · Contato: ${support}</p>
+    <h2>1. Quem trata seus dados</h2>
+    <p>O Pandora Astra é operado pelo seu proprietário, que atua como controlador dos dados pessoais tratados na plataforma para as finalidades desta política. A identificação empresarial completa (razão social/CNPJ e endereço) está pendente de publicação; enquanto isso, o canal oficial para privacidade e suporte é ${support}. Não inventamos dados cadastrais.</p>
+    <h2>2. Dados que coletamos</h2>
+    <ul><li><strong>Cadastro:</strong> nome, e-mail, senha protegida por hash, plano, aceite dos termos e data de criação.</li>
+    <li><strong>Uso:</strong> conversas, prompts, projetos, arquivos, anexos, artefatos, memórias que você salvar, jobs e registros de consumo/cotas/tokens.</li>
+    <li><strong>Pagamento:</strong> plano, provedor (Mercado Pago ou Stripe), status da assinatura e identificadores da transação. Não armazenamos número completo de cartão; o pagamento ocorre no ambiente do provedor.</li>
+    <li><strong>Técnicos e segurança:</strong> sessões, registros de acesso e eventos necessários para operar, prevenir abuso e investigar falhas.</li></ul>
+    <h2>3. Para que usamos</h2>
+    <p>Para criar e proteger sua conta, entregar os serviços de IA e criação, aplicar cotas do plano, processar assinaturas, prestar suporte, prevenir fraude/abuso, cumprir obrigações legais e melhorar a plataforma com métricas agregadas.</p>
+    <h2>4. Bases legais (LGPD)</h2>
+    <p>Tratamos dados principalmente para executar o contrato com você, cumprir obrigação legal/regulatória, exercer direitos em processos e, quando aplicável, por legítimo interesse em segurança e melhoria do serviço, sempre com proporcionalidade. Quando o consentimento for a base, você pode revogá-lo pelo suporte, sem afetar tratamentos anteriores lícitos.</p>
+    <h2>5. Compartilhamento</h2>
+    <p>Compartilhamos apenas o necessário com provedores que viabilizam o serviço, como infraestrutura em nuvem e modelo de IA (Microsoft Azure, podendo haver processamento fora do Brasil conforme a região do recurso), pagamentos (Mercado Pago e Stripe) e envio de e-mail transacional, observadas as hipóteses de transferência internacional da LGPD. Prompts e arquivos podem ser processados por esses provedores para gerar a resposta solicitada. Não vendemos dados pessoais.</p>
+    <h2>6. Seus direitos</h2>
+    <p>Nos termos da LGPD (art. 18), você pode pedir gratuitamente confirmação do tratamento, acesso, correção, anonimização, bloqueio ou eliminação de dados desnecessários, excessivos ou em desconformidade, portabilidade quando aplicável, eliminação de dados tratados com consentimento, informação sobre compartilhamentos e sobre não consentir, revogação do consentimento, oposição e revisão de decisões unicamente automatizadas que afetem seus interesses, além de peticionar à ANPD e a órgãos de defesa do consumidor. Envie o pedido para ${support} ou pelo canal Reclamações e Sugestões; confirmação/acesso em formato simplificado é imediato ou, em declaração completa, em até 15 dias. Podemos pedir confirmação de identidade para proteger sua conta.</p>
+    <h2>7. Retenção e exclusão</h2>
+    <p>Mantemos dados enquanto sua conta estiver ativa e pelo prazo necessário a obrigações legais, fiscais, de segurança e defesa de direitos. Registros de acesso a aplicações podem ser guardados sob sigilo por 6 meses quando exigido pelo Marco Civil da Internet. Mensagens de reclamações/sugestões são mantidas pelo tempo necessário ao atendimento e à defesa de direitos. Você pode excluir projetos, arquivos, conversas e memórias na plataforma e solicitar exclusão da conta pelo suporte, observadas retenções obrigatórias. Não envie dados sensíveis ou de terceiros em prompts, arquivos ou mensagens sem necessidade e base legal.</p>
+    <h2>8. Segurança</h2>
+    <p>Usamos senhas com hash forte, sessões protegidas, controle de acesso por usuário, registros administrativos e HTTPS. Nenhum sistema é absolutamente invulnerável; em incidente relevante, adotaremos as medidas e comunicações exigidas pela LGPD.</p>
+    <h2>9. Crianças e adolescentes</h2>
+    <p>O serviço é destinado a pessoas capazes de contratar. O tratamento de dados de crianças e adolescentes, quando houver, observará o melhor interesse e as exigências da LGPD e do Estatuto da Criança e do Adolescente.</p>
+    <h2>10. Cookies e armazenamento local</h2>
+    <p>Usamos cookie de sessão para manter você conectado e armazenamento local para preferências como tema e modo de chat. Não usamos esses recursos para vender publicidade comportamental.</p>
+    <h2>11. Alterações</h2>
+    <p>Podemos atualizar esta política. Mudanças relevantes serão avisadas na plataforma ou por e-mail, com nova data de vigência.</p>
+    <p>Suporte e privacidade: ${support} · <a href="/termos">Termos de Uso</a></p>`;
+  return `
+    <p><a href="/">← Voltar</a></p>
+    <h1>Termos de Uso</h1>
+    <p class="muted">Pandora Astra · Vigência: 23 de dezembro de 2026 · Suporte: ${support}</p>
+    <h2>1. O que é o Pandora Astra</h2>
+    <p>O Pandora Astra é uma plataforma de inteligência artificial para conversar, programar, criar sites, projetos, documentos, jogos 2D e 3D, artefatos e automações, conforme os recursos efetivamente disponíveis e as cotas do seu plano. Recursos marcados como “em breve” ainda não fazem parte da oferta.</p>
+    <h2>2. Cadastro e conta</h2>
+    <p>Você deve fornecer dados verdadeiros, manter sua senha em sigilo e responder pelas atividades da sua conta. Avise imediatamente o suporte se suspeitar de acesso não autorizado. Contas podem ser bloqueadas em caso de fraude, abuso, risco de segurança ou descumprimento destes termos, com registro administrativo.</p>
+    <h2>3. Plano Free de teste</h2>
+    <p>O plano Free é gratuito e limitado — atualmente 5 mensagens de IA por dia, 1 projeto e 20 MB de armazenamento — apenas para testar a plataforma. Gerações de programação, site, documento, jogo e automação contam na cota diária. Os limites vigentes são os exibidos na página de Planos.</p>
+    <h2>4. Planos pagos e cotas</h2>
+    <p>Starter, Creator, Pro, Ultra e Business são mensais e só são liberados após confirmação do pagamento pelo Mercado Pago ou Stripe. Clicar em assinar ou abrir o checkout não libera plano pago. Cada plano tem cotas diárias de IA/gerações, limite de projetos e armazenamento exibidos antes da contratação e aplicados no servidor. Ao atingir a cota, novas gerações podem ser recusadas até a renovação diária ou troca de plano.</p>
+    <h2>5. Pagamento, renovação e cancelamento</h2>
+    <p>Preços, moeda e forma de pagamento são mostrados antes da contratação. Assinaturas podem renovar automaticamente conforme a autorização dada no provedor de pagamento, até cancelamento. Você pode cancelar a renovação pelos canais do provedor ou pedindo ajuda em ${support}; o cancelamento evita cobranças futuras e o acesso pago permanece até o fim do período já pago, salvo regra diversa informada na oferta ou exigência legal. Após o término, a conta volta ao Free, sem apagar automaticamente seus projetos.</p>
+    <h2>6. Arrependimento e reembolso</h2>
+    <p>Na contratação fora do estabelecimento comercial, você pode desistir em 7 dias da assinatura ou do recebimento do serviço (CDC, art. 49), pelo canal Reclamações e Sugestões no app ou por ${support}, sem ônus. Exercido o arrependimento, rescindimos a assinatura e contratos acessórios, comunicamos imediatamente a instituição financeira/administradora para não lançamento ou estorno e devolvemos de imediato os valores pagos, monetariamente atualizados, com confirmação do recebimento do pedido. Fora das hipóteses legais ou de falha comprovada do serviço, valores de períodos já utilizados não são automaticamente reembolsáveis. Nada nestes termos reduz direitos garantidos ao consumidor.</p>
+    <p>Reclamações, dúvidas, sugestões, pedidos de suspensão/cancelamento e denúncias de conteúdo podem ser feitos pelo canal <strong>Reclamações e Sugestões</strong> no rodapé/ajuda do app ou por ${support}. Você recebe protocolo; buscamos responder em até 5 dias, sem prejuízo de prazos legais menores.</p>
+    <h2>7. Uso aceitável</h2>
+    <p>É proibido usar a plataforma para violar leis ou direitos de terceiros; gerar ou distribuir conteúdo ilícito, fraudulento, difamatório, discriminatório ou que explore menores; invadir sistemas; burlar cotas, pagamentos ou segurança; enviar spam/malware; coletar dados de terceiros sem base legal; ou sobrecarregar intencionalmente a infraestrutura. Podemos limitar, suspender ou encerrar contas abusivas, preservando registros quando necessário.</p>
+    <h2>8. Conteúdo gerado por IA</h2>
+    <p>Respostas e criações de IA podem conter erros, omissões ou material inadequado ao seu caso. Você deve revisar, testar e validar o resultado antes de publicar, vender, executar código ou tomar decisões jurídicas, médicas, financeiras ou de segurança. O Pandora Astra não substitui profissionais habilitados.</p>
+    <h2>9. Seus projetos e propriedade intelectual</h2>
+    <p>Você mantém os direitos sobre o conteúdo que envia e, na medida permitida por lei, sobre os projetos e arquivos gerados para você na sua conta. Você nos concede apenas a licença necessária para armazenar, processar e exibir esse conteúdo para operar o serviço. Você é responsável por ter direitos sobre textos, imagens, códigos, marcas e dados que enviar ou publicar.</p>
+    <h2>10. Privacidade</h2>
+    <p>O tratamento de dados pessoais segue a <a href="/privacidade">Política de Privacidade</a> e a LGPD. Para exercer direitos ou tirar dúvidas, escreva para ${support}.</p>
+    <h2>11. Disponibilidade e limites</h2>
+    <p>Buscamos manter o serviço disponível e seguro, mas podem ocorrer manutenção, falhas de provedores, limites de capacidade e interrupções. Avisaremos manutenções programadas quando viável. Na extensão permitida por lei, não respondemos por perdas indiretas decorrentes de uso indevido, conteúdo não revisado ou indisponibilidade de terceiros, sem afastar responsabilidades legais por defeito do serviço.</p>
+    <h2>12. Suspensão e encerramento</h2>
+    <p>Podemos suspender recursos ou contas para proteger usuários, cumprir ordem legal ou impedir abuso. Quando possível, informaremos o motivo e o canal de suporte. Você pode parar de usar e pedir exclusão da conta pelo suporte, observadas retenções legais.</p>
+    <h2>13. Alterações destes termos</h2>
+    <p>Podemos atualizar estes termos para refletir recursos, preços futuros ou exigências legais. Mudanças relevantes serão avisadas na plataforma ou por e-mail antes de valerem para novas contratações/renovações, conforme a lei. Se não concordar, você pode cancelar e deixar de usar o serviço.</p>
+    <h2>14. Lei aplicável e foro</h2>
+    <p>Aplicam-se as leis brasileiras, incluindo CDC, LGPD e Marco Civil da Internet. Fica eleito o foro do domicílio do consumidor quando a lei assim determinar; nos demais casos, o foro competente conforme a legislação brasileira.</p>
+    <h2>15. Contato</h2>
+    <p>Suporte: ${support}. A identificação empresarial completa está pendente de publicação e será acrescentada aqui; não usamos CNPJ, razão social ou endereço fictícios.</p>`;
+}
+
+function showLegal(kind) {
+  for (const sel of AUTH_VIEWS) { const el = $(sel); if (el) el.hidden = true; }
+  $("#shell").hidden = true;
+  $("#legal-view").hidden = false;
+  $("#legal-content").innerHTML = legalHtml(kind);
+  document.title = (kind === "privacidade" ? "Privacidade" : "Termos de Uso") + " · Pandora Astra";
+  window.scrollTo(0, 0);
+}
+
+/* ---------- Painel Admin (somente OWNER) ---------- */
+let adminTimer = null;
+let adminTab = "overview";
+function stopAdminRefresh() { if (adminTimer) { clearInterval(adminTimer); adminTimer = null; } }
+function adminBars(items, valueKey = "value") {
+  if (!items?.length) return `<div class="empty">Sem dados ainda.</div>`;
+  const max = Math.max(1, ...items.map((i) => +i[valueKey] || 0));
+  return `<div class="admin-bars">${items.map((i) => `
+    <div class="admin-bar-row"><span>${esc(i.label)}</span>
+      <div class="admin-bar"><div style="width:${Math.round((+i[valueKey] || 0) / max * 100)}%"></div></div>
+      <strong>${fmtNum(i[valueKey])}</strong></div>`).join("")}</div>`;
+}
+function adminTable(headers, rowsHtml) {
+  return `<div class="msg-table-wrap admin-table-wrap"><table class="msg-table admin-table">
+    <thead><tr>${headers.map((h) => `<th>${esc(h)}</th>`).join("")}</tr></thead>
+    <tbody>${rowsHtml || `<tr><td colspan="${headers.length}">Sem registros.</td></tr>`}</tbody></table></div>`;
+}
+async function renderAdmin() {
+  if (state.user?.role !== "OWNER") {
+    $("#content").innerHTML = stateBoxHtml("error", "Painel Admin disponível somente para o proprietário.");
+    return;
+  }
+  stopAdminRefresh();
+  const tabs = [["overview", "Visão geral"], ["support", "Reclamações e Sugestões"], ["users", "Usuários"], ["billing", "Assinaturas"],
+    ["usage", "Consumo"], ["operations", "Projetos/Jobs"], ["system", "Sistema"],
+    ["settings", "Configurações"]];
+  $("#content").innerHTML = `
+    <div class="page-head"><h2>Painel Admin</h2><span class="badge completed">proprietário</span>
+      <span class="spacer"></span><span class="muted small" id="admin-updated"></span>
+      <button class="btn btn-sm" id="admin-refresh" type="button">Atualizar</button></div>
+    <div class="admin-tabs" role="tablist">${tabs.map(([id, label]) =>
+      `<button class="btn btn-sm ${adminTab === id ? "btn-primary" : ""}" data-admin-tab="${id}" type="button">${label}</button>`).join("")}</div>
+    <div id="admin-body"><div class="state-box">Carregando dados reais…</div></div>
+    <p class="muted small admin-support">Suporte oficial: ${supportLink} · <a href="/termos">Termos</a> · <a href="/privacidade">Privacidade</a></p>`;
+  document.querySelectorAll("[data-admin-tab]").forEach((b) =>
+    b.addEventListener("click", () => { adminTab = b.dataset.adminTab; renderAdmin(); }));
+  $("#admin-refresh").addEventListener("click", () => loadAdminTab());
+  await loadAdminTab();
+  adminTimer = setInterval(() => {
+    if (state.view === "admin" && !document.hidden) loadAdminTab(true);
+  }, 30000);
+}
+async function loadAdminTab(quiet = false) {
+  const body = $("#admin-body"); if (!body) return;
+  try {
+    const loaders = { overview: adminOverview, support: adminSupport, users: adminUsers, billing: adminBilling,
+      usage: adminUsage, operations: adminOperations, system: adminSystem,
+      settings: adminSettings };
+    await loaders[adminTab](body);
+    const up = $("#admin-updated");
+    if (up) up.textContent = "Atualizado " + new Date().toLocaleTimeString("pt-BR");
+  } catch (err) {
+    if (!quiet) body.innerHTML = stateBoxHtml("error", "Falha no painel: " + err.message, "admin-retry");
+    $("#admin-retry")?.addEventListener("click", () => loadAdminTab());
+  }
+}
+async function adminOverview(body) {
+  const d = await api(`${API}/admin/overview`);
+  const c = d.counts, r = d.resources, gb = (b) => (b / 1024 ** 3).toFixed(1) + " GB";
+  body.innerHTML = `
+    ${d.maintenance.enabled ? `<div class="banner banner-warn"><strong>Modo manutenção ligado.</strong> ${esc(d.maintenance.message)}</div>` : ""}
+    <div class="cards admin-cards">
+      ${[["Usuários", c.users], ["Bloqueados", c.blocked_users], ["Projetos", c.projects],
+         ["Conversas", c.conversations], ["Jobs", c.jobs], ["Jobs com falha", c.failed_jobs],
+         ["Assinaturas ativas", c.active_subscriptions], ["Reclamações novas", c.support_new || 0], ["Webhooks pendentes", c.pending_webhooks],
+         ["Tokens hoje", fmtNum(d.tokens.total_tokens_today)], ["Tokens total", fmtNum(d.tokens.total_tokens)]]
+        .map(([label, value]) => `<div class="stat-card"><div class="muted small">${label}</div><div class="value">${value}</div></div>`).join("")}
+    </div>
+    <div class="admin-grid">
+      <section class="panel-box"><h3>Usuários por plano</h3>${adminBars(d.users_by_plan)}</section>
+      <section class="panel-box"><h3>Assinaturas</h3>${adminBars(d.subscriptions_by_status)}</section>
+      <section class="panel-box"><h3>Jobs por status</h3>${adminBars(d.jobs_by_status)}</section>
+      <section class="panel-box"><h3>Uso por serviço</h3>${adminBars(d.usage_by_service, "quantity")}</section>
+      <section class="panel-box"><h3>Máquina agora</h3><p class="muted">
+        CPU: ${r.cpu_logical} lógicos · RAM livre ${gb(r.ram_free_bytes)} de ${gb(r.ram_total_bytes)}<br>
+        GPU: ${r.gpu ? `${esc(r.gpu.name)} · ${r.gpu.vram_used_mb}/${r.gpu.vram_total_mb} MiB · ${r.gpu.util_percent}%` : "não detectada"}<br>
+        Disco livre: ${gb(r.disk.free_bytes)} · App: ${(r.process_rss_bytes / 1024 ** 2).toFixed(0)} MB<br>
+        Pressão: ${esc(r.pressure)} · Filas: ${esc(JSON.stringify(r.queues))}</p></section>
+      <section class="panel-box"><h3>Erros recentes</h3>${d.recent_errors.length
+        ? d.recent_errors.map((e) => `<p class="muted small">#${e.id} ${esc(e.kind)} — ${esc(e.error || "sem detalhe")} · ${fmtDate(e.updated_at)}</p>`).join("")
+        : `<p class="muted">Nenhum job com falha.</p>`}</section>
+    </div>
+    <p class="muted small">${esc(d.tokens.cost_note)}</p>`;
+}
+async function adminUsers(body) {
+  const q = body.dataset.q || "", plan = body.dataset.plan || "", status = body.dataset.status || "";
+  const d = await api(`${API}/admin/users?q=${encodeURIComponent(q)}&plan_id=${encodeURIComponent(plan)}&status=${encodeURIComponent(status)}`);
+  body.innerHTML = `
+    <form class="toolbar" id="admin-user-filter">
+      <input class="text-input grow" name="q" placeholder="Buscar nome ou e-mail…" value="${esc(q)}">
+      <select class="text-input" name="plan"><option value="">Todos os planos</option>
+        ${d.plans.map((p) => `<option value="${p.id}" ${p.id === plan ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select>
+      <select class="text-input" name="status"><option value="">Todos</option>
+        <option value="active" ${status === "active" ? "selected" : ""}>Ativos</option>
+        <option value="blocked" ${status === "blocked" ? "selected" : ""}>Bloqueados</option></select>
+      <button class="btn btn-primary" type="submit">Filtrar</button></form>
+    ${adminTable(["Usuário", "Plano", "Uso hoje", "Projetos", "Armazenamento", "Status", "Ações"],
+      d.users.map((u) => `<tr>
+        <td><strong>${esc(u.name)}</strong><br><span class="muted small">${esc(u.email)} · ${esc(u.role)} · desde ${fmtDate(u.created_at)}</span></td>
+        <td><select class="text-input admin-plan" data-user="${u.id}">
+          ${d.plans.map((p) => `<option value="${p.id}" ${p.id === u.plan_id ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select></td>
+        <td>${u.ai_messages_today}/${u.ai_daily_limit ?? "—"} IA<br><span class="muted small">${fmtNum(u.tokens.total_tokens)} tokens</span></td>
+        <td>${u.projects}</td><td>${fmtBytes(u.storage_used_bytes)} / ${fmtBytes(u.storage_limit_bytes || 0)}</td>
+        <td>${u.blocked ? `<span class="badge failed">bloqueado</span>` : `<span class="badge completed">ativo</span>`}
+          <br><span class="muted small">${u.sessions} sessão(ões)</span></td>
+        <td><div class="row-actions">
+          <button class="btn btn-sm" data-admin-reset="${u.id}" type="button">Link de senha</button>
+          ${u.role === "OWNER" ? "" : `<button class="btn btn-sm ${u.blocked ? "" : "btn-danger"}" data-admin-block="${u.id}" data-blocked="${u.blocked ? 1 : 0}" type="button">${u.blocked ? "Desbloquear" : "Bloquear"}</button>`}
+        </div></td></tr>`).join(""))}
+    <p class="muted small">Troca manual de plano fica registrada como ajuste do administrador — não finge pagamento. Plano pago de cliente só libera com pagamento confirmado.</p>`;
+  $("#admin-user-filter").addEventListener("submit", (e) => {
+    e.preventDefault(); const f = new FormData(e.target);
+    body.dataset.q = f.get("q"); body.dataset.plan = f.get("plan"); body.dataset.status = f.get("status");
+    loadAdminTab();
+  });
+  body.querySelectorAll(".admin-plan").forEach((sel) => sel.addEventListener("change", async () => {
+    if (!confirm("Trocar manualmente o plano deste usuário? Fica registrado no painel.")) { loadAdminTab(); return; }
+    try { await api(`${API}/admin/users/${sel.dataset.user}`, { method: "PATCH",
+      body: JSON.stringify({ plan_id: sel.value, reason: "ajuste manual no painel admin" }) });
+      toast("Plano atualizado e registrado."); loadAdminTab();
+    } catch (err) { toast(err.message); loadAdminTab(); }
+  }));
+  body.querySelectorAll("[data-admin-block]").forEach((b) => b.addEventListener("click", async () => {
+    const blocked = b.dataset.blocked !== "1";
+    if (!confirm(blocked ? "Bloquear esta conta e encerrar as sessões?" : "Desbloquear esta conta?")) return;
+    try { await api(`${API}/admin/users/${b.dataset.adminBlock}`, { method: "PATCH",
+      body: JSON.stringify({ blocked, reason: blocked ? "bloqueio pelo painel admin" : "" }) });
+      toast(blocked ? "Conta bloqueada." : "Conta desbloqueada."); loadAdminTab();
+    } catch (err) { toast(err.message); }
+  }));
+  body.querySelectorAll("[data-admin-reset]").forEach((b) => b.addEventListener("click", async () => {
+    if (!confirm("Gerar link pessoal de redefinição para este usuário?")) return;
+    try { const r = await api(`${API}/admin/users/${b.dataset.adminReset}/reset-link`, { method: "POST" });
+      await navigator.clipboard?.writeText(r.reset_url).catch(() => {});
+      prompt("Link de uso único (60 min). Copie e envie só ao titular:", r.reset_url);
+    } catch (err) { toast(err.message); }
+  }));
+}
+async function adminBilling(body) {
+  const d = await api(`${API}/admin/billing`);
+  body.innerHTML = `
+    <div class="toolbar"><span class="muted">Mercado Pago: ${d.status.mercadopago_configured ? "configurado" : "não configurado"} ·
+      Stripe: ${d.status.stripe_configured ? "configurado" : "não configurado"}</span><span class="grow"></span>
+      <button class="btn btn-primary" id="admin-reconcile" type="button">Reconciliar pendentes agora</button></div>
+    <h3 class="section-title">Assinaturas</h3>
+    ${adminTable(["Usuário", "Provedor", "Plano", "Status", "Período até", "Atualizado"],
+      d.subscriptions.map((s) => `<tr><td><strong>${esc(s.user_name)}</strong><br><span class="muted small">${esc(s.user_email)}</span></td>
+        <td>${esc(s.provider)}<br><span class="muted small">${esc(s.external_id)}</span></td>
+        <td>${esc(s.plan_id)}</td><td><span class="badge">${esc(s.status)}</span></td>
+        <td>${fmtDate(s.current_period_end)}</td><td>${fmtDate(s.updated_at)}</td></tr>`).join(""))}
+    <h3 class="section-title">Webhooks recebidos</h3>
+    ${adminTable(["Provedor", "Evento", "Assinatura", "Status", "Recebido"],
+      d.events.map((e) => `<tr><td>${esc(e.provider)}</td><td>${esc(e.event_type || e.event_id)}</td>
+        <td>${e.signature_valid === null ? "sem segredo" : e.signature_valid ? "válida" : "inválida"}</td>
+        <td><span class="badge">${esc(e.status)}</span></td><td>${fmtDate(e.created_at)}</td></tr>`).join(""))}
+    <h3 class="section-title">Intenções de checkout</h3>
+    ${adminTable(["Usuário", "Provedor", "Plano", "Status", "Criado"],
+      d.intents.map((i) => `<tr><td>${esc(i.user_name || "—")}<br><span class="muted small">${esc(i.user_email || "")}</span></td>
+        <td>${esc(i.provider)}</td><td>${esc(i.plan_id)}</td><td>${esc(i.status)}</td><td>${fmtDate(i.created_at)}</td></tr>`).join(""))}`;
+  $("#admin-reconcile").addEventListener("click", async (e) => {
+    e.target.disabled = true; e.target.textContent = "Reconciliando…";
+    try { const r = await api(`${API}/admin/billing/reconcile-pending`, { method: "POST" });
+      toast(`Reconciliação: ${r.checked} verificados, ${r.confirmed} confirmados, ${r.still_pending} pendentes.`);
+      loadAdminTab();
+    } catch (err) { toast(err.message); e.target.disabled = false; }
+  });
+}
+async function adminUsage(body) {
+  const d = await api(`${API}/admin/usage`);
+  body.innerHTML = `
+    <div class="cards admin-cards">
+      <div class="stat-card"><div class="muted small">Tokens entrada</div><div class="value">${fmtNum(d.tokens.input_tokens)}</div></div>
+      <div class="stat-card"><div class="muted small">Tokens saída</div><div class="value">${fmtNum(d.tokens.output_tokens)}</div></div>
+      <div class="stat-card"><div class="muted small">Tokens hoje</div><div class="value">${fmtNum(d.tokens.total_tokens_today)}</div></div>
+      <div class="stat-card"><div class="muted small">Respostas com usage</div><div class="value">${fmtNum(d.tokens.responses_with_usage)}</div></div>
+    </div><p class="muted small">${esc(d.tokens.cost_note)}</p>
+    <div class="admin-grid">
+      <section class="panel-box"><h3>Por serviço</h3>${adminBars(d.by_service, "quantity")}</section>
+      <section class="panel-box"><h3>Por plano</h3>${adminBars(d.by_plan, "quantity")}</section>
+    </div>
+    <h3 class="section-title">Por usuário</h3>
+    ${adminTable(["Usuário", "Plano", "Registros", "Quantidade", "Hoje"],
+      d.by_user.map((u) => `<tr><td><strong>${esc(u.name)}</strong><br><span class="muted small">${esc(u.email)}</span></td>
+        <td>${esc(u.plan_id)}</td><td>${fmtNum(u.entries)}</td><td>${fmtNum(u.quantity)}</td><td>${fmtNum(u.today)}</td></tr>`).join(""))}
+    <h3 class="section-title">Ledger recente</h3>
+    ${adminTable(["Quando", "Usuário", "Tipo", "Qtd"],
+      d.ledger.map((l) => `<tr><td>${fmtDate(l.created_at)}</td><td>${esc(l.user_name)}<br><span class="muted small">${esc(l.plan_id)}</span></td>
+        <td>${esc(l.kind)}</td><td>${fmtNum(l.quantity)}</td></tr>`).join(""))}`;
+}
+async function adminOperations(body) {
+  const q = body.dataset.q || "", status = body.dataset.status || "";
+  const d = await api(`${API}/admin/operations?q=${encodeURIComponent(q)}&status=${encodeURIComponent(status)}`);
+  body.innerHTML = `
+    <form class="toolbar" id="admin-ops-filter">
+      <input class="text-input grow" name="q" placeholder="Buscar projeto, conversa, job ou e-mail…" value="${esc(q)}">
+      <select class="text-input" name="status"><option value="">Jobs: todos</option>
+        ${["queued", "running", "completed", "failed"].map((s) =>
+          `<option ${s === status ? "selected" : ""}>${s}</option>`).join("")}</select>
+      <button class="btn btn-primary" type="submit">Filtrar</button></form>
+    <h3 class="section-title">Jobs</h3>
+    ${adminTable(["Job", "Usuário", "Status", "Progresso", "Erro", "Ação"],
+      d.jobs.map((j) => `<tr><td>#${j.id} ${esc(j.kind)}<br><span class="muted small">${esc(j.stage || j.detail || "")}</span></td>
+        <td>${esc(j.owner_name)}<br><span class="muted small">${esc(j.owner_email)}</span></td>
+        <td><span class="badge ${esc(j.status)}">${esc(j.status)}</span></td><td>${j.progress || 0}%</td>
+        <td>${esc(j.error || "—")}</td>
+        <td>${j.status === "failed" ? `<button class="btn btn-sm" data-admin-refund="${j.id}" type="button">Reembolsar cota</button>` : ""}</td></tr>`).join(""))}
+    <h3 class="section-title">Projetos</h3>
+    ${adminTable(["Projeto", "Dono", "Tipo", "Arquivos", "Tamanho", "Atualizado"],
+      d.projects.map((p) => `<tr><td><strong>${esc(p.name)}</strong><br><span class="muted small">${esc(p.description || "")}</span></td>
+        <td>${esc(p.owner_name)}<br><span class="muted small">${esc(p.owner_email)}</span></td>
+        <td>${esc(p.kind || "project")}</td><td>${p.files}</td><td>${fmtBytes(p.bytes)}</td><td>${fmtDate(p.updated_at)}</td></tr>`).join(""))}
+    <h3 class="section-title">Conversas</h3>
+    ${adminTable(["Conversa", "Dono", "Modo", "Mensagens", "Atualizado"],
+      d.conversations.map((c) => `<tr><td>${esc(c.title)}${c.archived ? ' <span class="badge archived">arquivada</span>' : ""}</td>
+        <td>${esc(c.owner_name)}<br><span class="muted small">${esc(c.owner_email)}</span></td>
+        <td>${esc(c.mode || "")}</td><td>${c.messages}</td><td>${fmtDate(c.updated_at)}</td></tr>`).join(""))}`;
+  $("#admin-ops-filter").addEventListener("submit", (e) => {
+    e.preventDefault(); const f = new FormData(e.target);
+    body.dataset.q = f.get("q"); body.dataset.status = f.get("status"); loadAdminTab();
+  });
+  body.querySelectorAll("[data-admin-refund]").forEach((b) => b.addEventListener("click", async () => {
+    if (!confirm("Reembolsar 1 cota deste job com falha?")) return;
+    try { const r = await api(`${API}/admin/jobs/${b.dataset.adminRefund}/refund-quota`, { method: "POST" });
+      toast(r.already_refunded ? "Cota já tinha sido reembolsada." : "Cota reembolsada e registrada.");
+    } catch (err) { toast(err.message); }
+  }));
+}
+async function adminSystem(body) {
+  const d = await api(`${API}/admin/system`), r = d.resources;
+  const gb = (b) => (b / 1024 ** 3).toFixed(1) + " GB";
+  body.innerHTML = `
+    <div class="cards admin-cards">
+      <div class="stat-card"><div class="muted small">Versão</div><div class="value">${esc(d.version)}</div></div>
+      <div class="stat-card"><div class="muted small">Banco</div><div class="value">${d.health.database ? "OK" : "falha"}</div></div>
+      <div class="stat-card"><div class="muted small">Manutenção</div><div class="value">${d.maintenance.enabled ? "ligada" : "desligada"}</div></div>
+      <div class="stat-card"><div class="muted small">Uptime app</div><div class="value">${Math.floor(r.uptime_seconds / 60)} min</div></div>
+    </div>
+    <section class="panel-box"><h3>Recursos da máquina ao vivo</h3><p class="muted">
+      CPU ${r.cpu_logical} lógicos · RAM ${gb(r.ram_free_bytes)} livres de ${gb(r.ram_total_bytes)} ·
+      Disco ${gb(r.disk.free_bytes)} livres · App ${(r.process_rss_bytes / 1024 ** 2).toFixed(0)} MB<br>
+      GPU ${r.gpu ? `${esc(r.gpu.name)} · ${r.gpu.vram_used_mb}/${r.gpu.vram_total_mb} MiB · ${r.gpu.util_percent}%` : "não detectada"} ·
+      Pressão ${esc(r.pressure)} · Concorrência ${esc(JSON.stringify(r.concurrency_limits))} ·
+      Filas ${esc(JSON.stringify(r.queues))} · Em uso ${esc(JSON.stringify(r.in_use))}</p></section>
+    <h3 class="section-title">Erros recentes</h3>
+    ${adminTable(["Job", "Tipo", "Erro", "Quando"],
+      d.recent_errors.map((e) => `<tr><td>#${e.id}</td><td>${esc(e.kind)}</td><td>${esc(e.error || "—")}</td><td>${fmtDate(e.updated_at)}</td></tr>`).join(""))}
+    <h3 class="section-title">Webhooks recentes</h3>
+    ${adminTable(["Provedor", "Evento", "Assinatura", "Status", "Quando"],
+      d.recent_webhooks.map((e) => `<tr><td>${esc(e.provider)}</td><td>${esc(e.event_type || e.event_id)}</td>
+        <td>${e.signature_valid === null ? "sem segredo" : e.signature_valid ? "válida" : "inválida"}</td>
+        <td>${esc(e.status)}</td><td>${fmtDate(e.created_at)}</td></tr>`).join(""))}
+    <h3 class="section-title">Registro administrativo</h3>
+    ${adminTable(["Quando", "Ação", "Alvo", "Detalhe"],
+      d.audit.map((a) => `<tr><td>${fmtDate(a.created_at)}</td><td>${esc(a.action)}</td>
+        <td>${esc(a.target_type)} ${esc(a.target_id)}</td><td>${esc(a.detail)}</td></tr>`).join(""))}`;
+}
+async function adminSettings(body) {
+  const d = await api(`${API}/admin/settings`);
+  body.innerHTML = `
+    <section class="panel-box"><h3>Modo manutenção</h3>
+      <p class="muted small">Quando ligado, usuários comuns recebem aviso de manutenção; você (proprietário), login, termos, privacidade e webhooks continuam acessíveis.</p>
+      <form id="admin-maintenance" class="toolbar">
+        <label class="check-line"><input type="checkbox" name="enabled" ${d.maintenance.enabled ? "checked" : ""}> Ligar manutenção</label>
+        <input class="text-input grow" name="message" maxlength="500" value="${esc(d.maintenance.message)}">
+        <button class="btn btn-primary" type="submit">Salvar</button></form></section>
+    <h3 class="section-title">Preços e cotas</h3>
+    <p class="muted small">${esc(d.provider_price_note)}</p>
+    <div class="admin-plan-settings">${d.plans.map((p) => `
+      <form class="panel-box admin-plan-form" data-plan="${p.id}">
+        <h3>${esc(p.name)} <span class="muted small">(${p.id})</span></h3>
+        <label>Nome<input class="text-input" name="name" value="${esc(p.name)}" required></label>
+        <label>IA/gerações por dia<input class="text-input" name="daily_ai_messages" type="number" min="0" value="${p.daily_ai_messages}" required></label>
+        <label>Projetos<input class="text-input" name="max_projects" type="number" min="0" value="${p.max_projects}" required></label>
+        <label>Armazenamento (GB)<input class="text-input" name="storage_gb" type="number" min="0" step="0.01" value="${(p.storage_bytes / 1024 ** 3).toFixed(3)}" required></label>
+        <label>Preço BRL/mês<input class="text-input" name="price_brl" type="number" min="0" step="0.01" value="${((p.price_brl_cents || 0) / 100).toFixed(2)}" required></label>
+        <label>Preço USD/mês<input class="text-input" name="price_usd" type="number" min="0" step="0.01" value="${((p.price_usd_cents || 0) / 100).toFixed(2)}" required></label>
+        <button class="btn btn-primary" type="submit">Salvar ${esc(p.name)}</button>
+      </form>`).join("")}</div>`;
+  $("#admin-maintenance").addEventListener("submit", async (e) => {
+    e.preventDefault(); const f = new FormData(e.target);
+    const enabled = f.get("enabled") === "on";
+    if (enabled && !confirm("Ligar manutenção para todos os usuários comuns?")) return;
+    try { await api(`${API}/admin/settings/maintenance`, { method: "PATCH",
+      body: JSON.stringify({ enabled, message: f.get("message") }) });
+      toast(enabled ? "Manutenção ligada." : "Manutenção desligada."); loadAdminTab();
+    } catch (err) { toast(err.message); }
+  });
+  body.querySelectorAll(".admin-plan-form").forEach((form) => form.addEventListener("submit", async (e) => {
+    e.preventDefault(); const f = new FormData(form);
+    if (!confirm("Salvar preço/cotas deste plano no backend?")) return;
+    try { await api(`${API}/admin/settings/plans/${form.dataset.plan}`, { method: "PATCH",
+      body: JSON.stringify({ name: f.get("name"),
+        daily_ai_messages: +f.get("daily_ai_messages"), max_projects: +f.get("max_projects"),
+        storage_bytes: Math.round(+f.get("storage_gb") * 1024 ** 3),
+        price_brl_cents: Math.round(+f.get("price_brl") * 100),
+        price_usd_cents: Math.round(+f.get("price_usd") * 100) }) });
+      toast("Plano salvo no backend. Lembre de atualizar o valor externo no provedor se mudou o preço.");
+      loadAdminTab();
+    } catch (err) { toast(err.message); }
+  }));
+}
+
+
+/* ---------- Reclamações e Sugestões (logado ou visitante) ---------- */
+function openFeedback() {
+  const backdrop = document.createElement("div");
+  backdrop.className = "modal-backdrop";
+  backdrop.innerHTML = `
+    <div class="modal feedback-modal" role="dialog" aria-label="Reclamações e Sugestões">
+      <h3>Reclamações e Sugestões</h3>
+      <p class="muted small">Conte pra gente. Você recebe um número de protocolo e
+        respondemos pelo e-mail de contato. Suporte: ${supportLink}</p>
+      <form id="feedback-form">
+        <label class="field">Tipo
+          <select name="kind" class="text-input" required>
+            <option value="reclamacao">Reclamação</option>
+            <option value="sugestao">Sugestão</option>
+            <option value="elogio">Elogio</option>
+            <option value="duvida">Dúvida</option>
+          </select></label>
+        <label class="field">Seu nome
+          <input name="contact_name" maxlength="120" value="${esc(state.user?.name || "")}"></label>
+        <label class="field">E-mail de contato
+          <input name="contact_email" type="email" required maxlength="200"
+            value="${esc(state.user?.email || "")}" placeholder="seu@email.com"></label>
+        <label class="field">Assunto
+          <input name="subject" required minlength="3" maxlength="160" placeholder="Resumo em uma frase"></label>
+        <label class="field">Mensagem
+          <textarea name="message" required minlength="5" maxlength="5000" rows="5"
+            placeholder="Descreva o que aconteceu ou sua ideia…"></textarea></label>
+        <input name="website" tabindex="-1" autocomplete="off" aria-hidden="true"
+          style="position:absolute;left:-9999px;width:1px;height:1px;opacity:0">
+        <p class="muted small">Ao enviar, tratamos seu nome, e-mail e mensagem para responder
+          e melhorar o serviço, conforme a <a href="/privacidade" target="_blank" rel="noopener">Política de Privacidade</a> (LGPD).</p>
+        <p id="feedback-error" class="form-error" role="alert" hidden></p>
+        <p id="feedback-ok" class="form-ok" role="status" hidden></p>
+        <div class="modal-actions">
+          <button class="btn" type="button" data-close>Fechar</button>
+          <button class="btn btn-primary" type="submit">Enviar</button>
+        </div>
+      </form>
+    </div>`;
+  document.body.appendChild(backdrop);
+  const close = () => backdrop.remove();
+  backdrop.querySelector("[data-close]").addEventListener("click", close);
+  backdrop.addEventListener("click", (e) => { if (e.target === backdrop) close(); });
+  backdrop.querySelector("#feedback-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    const errEl = backdrop.querySelector("#feedback-error");
+    const okEl = backdrop.querySelector("#feedback-ok");
+    const btn = e.target.querySelector('[type="submit"]');
+    errEl.hidden = true; btn.disabled = true; btn.textContent = "Enviando…";
+    try {
+      const r = await api(`${API}/admin/support/messages`, { method: "POST",
+        body: JSON.stringify(Object.fromEntries(f.entries())) });
+      okEl.textContent = `Recebido! Seu protocolo é ${r.protocol}. Guarde esse número.`;
+      okEl.hidden = false; btn.textContent = "Enviado ✓";
+      setTimeout(close, 3500);
+    } catch (err) {
+      errEl.textContent = err.message; errEl.hidden = false;
+      btn.disabled = false; btn.textContent = "Enviar";
+    }
+  });
+}
+document.addEventListener("click", (e) => {
+  if (e.target.closest("[data-feedback]")) openFeedback();
+});
+
+async function adminSupport(body) {
+  const status = body.dataset.status || "", kind = body.dataset.kind || "";
+  const d = await api(`${API}/admin/support/messages?status=${encodeURIComponent(status)}&kind=${encodeURIComponent(kind)}`);
+  const labels = { reclamacao: "Reclamação", sugestao: "Sugestão", elogio: "Elogio", duvida: "Dúvida" };
+  const statuses = { new: "nova", in_progress: "em andamento", answered: "respondida", archived: "arquivada" };
+  body.innerHTML = `
+    <form class="toolbar" id="admin-support-filter">
+      <select class="text-input" name="status"><option value="">Todos os status</option>
+        ${Object.entries(statuses).map(([v, l]) => `<option value="${v}" ${v === status ? "selected" : ""}>${l}</option>`).join("")}</select>
+      <select class="text-input" name="kind"><option value="">Todos os tipos</option>
+        ${Object.entries(labels).map(([v, l]) => `<option value="${v}" ${v === kind ? "selected" : ""}>${l}</option>`).join("")}</select>
+      <button class="btn btn-primary" type="submit">Filtrar</button>
+      <span class="muted small">${d.messages.length} mensagem(ns) · notificação para ${supportLink}</span></form>
+    <div class="list">${d.messages.length ? d.messages.map((m) => `
+      <article class="panel-box support-item">
+        <div class="artifact-meta"><strong>${esc(m.protocol)}</strong>
+          <span class="badge ${m.status === "new" ? "failed" : m.status === "answered" ? "completed" : "running"}">${esc(statuses[m.status] || m.status)}</span>
+          <span class="badge">${esc(labels[m.kind] || m.kind)}</span>
+          <span class="muted small">${fmtDate(m.created_at)} · e-mail: ${esc(m.email_notification_status)}</span></div>
+        <h3>${esc(m.subject)}</h3>
+        <p class="muted small">${esc(m.contact_name || m.user_name || "Visitante")} · ${esc(m.contact_email)}${m.user_id ? " · usuário #" + m.user_id : " · visitante"}</p>
+        <p style="white-space:pre-wrap">${esc(m.message)}</p>
+        ${m.admin_reply ? `<p class="muted small"><strong>Resposta registrada:</strong> ${esc(m.admin_reply)}</p>` : ""}
+        <form class="support-reply" data-id="${m.id}">
+          <label class="field">Responder / registrar atendimento
+            <textarea name="admin_reply" rows="3" maxlength="5000" placeholder="Resposta enviada ao e-mail de contato ao marcar Respondida…">${esc(m.admin_reply || "")}</textarea></label>
+          <div class="row-actions">
+            <select class="text-input" name="status">
+              ${Object.entries(statuses).map(([v, l]) => `<option value="${v}" ${v === m.status ? "selected" : ""}>${l}</option>`).join("")}
+            </select>
+            <button class="btn btn-primary btn-sm" type="submit">Salvar</button>
+          </div>
+        </form>
+      </article>`).join("") : `<div class="empty">Nenhuma reclamação ou sugestão ainda.</div>`}</div>`;
+  $("#admin-support-filter").addEventListener("submit", (e) => {
+    e.preventDefault(); const f = new FormData(e.target);
+    body.dataset.status = f.get("status"); body.dataset.kind = f.get("kind"); loadAdminTab();
+  });
+  body.querySelectorAll(".support-reply").forEach((form) => form.addEventListener("submit", async (e) => {
+    e.preventDefault(); const f = new FormData(form);
+    try { await api(`${API}/admin/support/messages/${form.dataset.id}`, { method: "PATCH",
+      body: JSON.stringify({ status: f.get("status"), admin_reply: f.get("admin_reply") }) });
+      toast("Mensagem atualizada."); loadAdminTab();
+    } catch (err) { toast(err.message); }
+  }));
+}
+
+
+/* ---------- Perfil do usuário configurável ---------- */
+function refreshUserChip() {
+  if (!state.user) return;
+  $("#user-name").textContent = state.user.name;
+  $("#user-name").title = state.user.name || "";
+  $("#user-plan").textContent = "Plano " + state.user.plan_id +
+    (state.user.role === "OWNER" ? " · proprietário" : "");
+  $("#user-plan").title = $("#user-plan").textContent;
+  const avatar = $("#user-avatar");
+  if (state.user.avatar_url) {
+    avatar.innerHTML = `<img src="${esc(state.user.avatar_url)}" alt="Foto de perfil">`;
+  } else {
+    avatar.textContent = (state.user.name || "P").trim()[0].toUpperCase();
+  }
+}
+function applyProfileToUi(profile) {
+  state.user = profile.user;
+  if (profile.theme) applyTheme(profile.theme);
+  if (profile.default_mode) setChatMode(profile.default_mode);
+  refreshUserChip();
+}
+const profileFmtBytes = (b) => b >= 1024 ** 3 ? (b / 1024 ** 3).toFixed(2) + " GB"
+  : b >= 1024 ** 2 ? (b / 1024 ** 2).toFixed(1) + " MB" : Math.round(b / 1024) + " KB";
+const pct = (used, limit) => limit ? Math.min(100, Math.round(used / limit * 100)) : 0;
+
+async function renderProfile() {
+  const p = await api(`${API}/profile`);
+  applyProfileToUi(p);
+  const u = p.user, use = p.usage;
+  const avatarHtml = p.avatar_url
+    ? `<img class="profile-photo" src="${esc(p.avatar_url)}" alt="Foto de perfil">`
+    : `<div class="profile-photo profile-initial">${esc((u.name || "P").trim()[0].toUpperCase())}</div>`;
+  $("#content").innerHTML = `
+    <div class="page-head"><div><h2>Meu perfil</h2>
+      <p class="muted small">Suas informações, preferências, plano e segurança.</p></div></div>
+    <section class="panel-box profile-head">
+      ${avatarHtml}
+      <div class="profile-head-meta">
+        <h3>${esc(u.name)}</h3>
+        <p class="muted">${esc(u.email)}</p>
+        ${p.bio ? `<p>${esc(p.bio)}</p>` : ""}
+        <p><span class="badge">${esc(u.role)}</span> <span class="badge">plano ${esc(p.plan.name || u.plan_id)}</span></p>
+        <form id="avatar-form" class="row-actions">
+          <label class="btn btn-sm">Enviar foto
+            <input id="avatar-input" type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden></label>
+          ${p.avatar_url ? `<button class="btn btn-sm" id="avatar-remove" type="button">Remover foto</button>` : ""}
+          <span class="muted small">PNG, JPG, GIF ou WebP até 3 MB</span>
+        </form>
+      </div>
+    </section>
+    <div class="cards profile-grid">
+      <form class="stat-card profile-form" id="profile-form">
+        <h3>Dados e preferências</h3>
+        <label class="field">Nome de exibição
+          <input name="name" required maxlength="120" value="${esc(u.name)}"></label>
+        <label class="field">Bio
+          <textarea name="bio" rows="3" maxlength="500" placeholder="Conte um pouco sobre você e seus projetos…">${esc(p.bio)}</textarea></label>
+        <label class="field">Idioma
+          <select name="language">
+            <option value="pt-BR" ${p.language === "pt-BR" ? "selected" : ""}>Português (Brasil)</option>
+            <option value="en" ${p.language === "en" ? "selected" : ""}>English</option>
+            <option value="es" ${p.language === "es" ? "selected" : ""}>Español</option>
+          </select></label>
+        <label class="field">Tema
+          <select name="theme">
+            <option value="dark" ${p.theme === "dark" ? "selected" : ""}>Escuro</option>
+            <option value="light" ${p.theme === "light" ? "selected" : ""}>Claro</option>
+          </select></label>
+        <label class="field">Tom da IA
+          <select name="ai_tone">
+            ${[["amigavel", "Amigável"], ["direto", "Direto"], ["formal", "Formal"],
+               ["criativo", "Criativo"], ["tecnico", "Técnico"]]
+              .map(([v, l]) => `<option value="${v}" ${p.ai_tone === v ? "selected" : ""}>${l}</option>`).join("")}
+          </select></label>
+        <label class="field">Modo padrão da IA
+          <select name="default_mode">
+            ${CHAT_MODES.map((m) => `<option value="${m.id}" ${p.default_mode === m.id ? "selected" : ""}>${m.label}</option>`).join("")}
+          </select></label>
+        <button class="btn btn-primary" type="submit">Salvar perfil</button>
+      </form>
+
+      <section class="stat-card">
+        <h3>Plano atual e cotas</h3>
+        <p><strong>${esc(p.plan.name || u.plan_id)}</strong></p>
+        ${[["Mensagens de IA hoje", use.ai_messages_today, use.ai_daily_limit],
+           ["Projetos", use.projects_used, use.projects_limit]]
+          .map(([label, used, limit]) => `<div class="quota-row"><span>${label}: ${used}/${limit}</span>
+            <div class="bar"><i style="width:${pct(used, limit)}%"></i></div></div>`).join("")}
+        <div class="quota-row"><span>Armazenamento: ${profileFmtBytes(use.storage_used_bytes)}/${profileFmtBytes(use.storage_limit_bytes)}</span>
+          <div class="bar"><i style="width:${pct(use.storage_used_bytes, use.storage_limit_bytes)}%"></i></div></div>
+        <p class="muted small">Plano pago só libera com pagamento confirmado.</p>
+        <button class="btn btn-primary" id="profile-upgrade" type="button">Ver planos / upgrade</button>
+      </section>
+
+      <form class="stat-card profile-form" id="email-form">
+        <h3>E-mail</h3>
+        <p class="muted small">Atual: <strong>${esc(u.email)}</strong>
+          ${p.pending_email ? `<br>Aguardando confirmação: <strong>${esc(p.pending_email)}</strong>` : ""}</p>
+        <label class="field">Novo e-mail
+          <input name="new_email" type="email" required placeholder="novo@email.com"></label>
+        <label class="field">Sua senha atual
+          <input name="password" type="password" required autocomplete="current-password"></label>
+        <p class="muted small">Enviamos um link de confirmação para o novo e-mail; a troca só vale depois de confirmar.</p>
+        <button class="btn" type="submit">Trocar e-mail</button>
+      </form>
+
+      <form class="stat-card profile-form" id="password-form">
+        <h3>Senha</h3>
+        <label class="field">Senha atual
+          <input name="current_password" type="password" required autocomplete="current-password"></label>
+        <label class="field">Nova senha
+          <input name="new_password" type="password" required minlength="8" autocomplete="new-password"></label>
+        <label class="field">Confirmar nova senha
+          <input name="confirm_password" type="password" required minlength="8" autocomplete="new-password"></label>
+        <button class="btn" type="submit">Trocar senha</button>
+      </form>
+
+      <section class="stat-card">
+        <h3>Sessões ativas (${p.sessions.length})</h3>
+        <div class="list">${p.sessions.map((s) => `<div class="artifact-meta">
+          <span>${s.current ? "<strong>Este dispositivo</strong>" : "Outra sessão"}</span>
+          <span class="muted small">desde ${fmtDate(s.created_at)} · expira ${fmtDate(s.expires_at)}</span></div>`).join("")}</div>
+        <div class="row-actions">
+          <button class="btn" id="logout-others" type="button">Sair dos outros dispositivos</button>
+          <button class="btn" id="logout-all" type="button">Sair de todos</button>
+        </div>
+      </section>
+
+      <section class="stat-card">
+        <h3>Meus dados</h3>
+        <p class="muted small">Baixe um ZIP com perfil, projetos, arquivos, conversas,
+          memórias, consumo e assinaturas. Suporte: ${supportLink}</p>
+        <a class="btn" href="/api/v1/profile/export" download>Exportar meus dados</a>
+        <button class="btn" data-feedback type="button">Reclamações e Sugestões</button>
+      </section>
+
+      <form class="stat-card profile-form danger-zone" id="delete-form">
+        <h3>Excluir conta</h3>
+        <p class="muted small">Apaga conta, projetos, conversas, arquivos e memórias.
+          Não tem volta. Assinatura ativa deve ser cancelada antes.</p>
+        <label class="field">Sua senha
+          <input name="password" type="password" required autocomplete="current-password"></label>
+        <label class="field">Digite EXCLUIR para confirmar
+          <input name="confirm" required placeholder="EXCLUIR"></label>
+        <button class="btn btn-danger" type="submit">Excluir minha conta</button>
+      </form>
+    </div>`;
+
+  $("#avatar-input").addEventListener("change", async (e) => {
+    const file = e.target.files[0]; if (!file) return;
+    const form = new FormData(); form.append("file", file);
+    try {
+      const profile = await apiForm(`${API}/profile/avatar`, form);
+      applyProfileToUi(profile); toast("Foto atualizada."); renderProfile();
+    } catch (err) { toast(err.message); }
+  });
+  $("#avatar-remove")?.addEventListener("click", async () => {
+    if (!confirm("Remover sua foto de perfil?")) return;
+    try { applyProfileToUi(await api(`${API}/profile/avatar`, { method: "DELETE" }));
+      toast("Foto removida."); renderProfile(); } catch (err) { toast(err.message); }
+  });
+  $("#profile-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const profile = await api(`${API}/profile`, { method: "PATCH",
+        body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())) });
+      applyProfileToUi(profile); toast("Perfil salvo."); renderProfile();
+    } catch (err) { toast(err.message); }
+  });
+  $("#profile-upgrade").addEventListener("click", () => navigate("plans"));
+  $("#email-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const r = await api(`${API}/profile/email-change`, { method: "POST",
+        body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())) });
+      toast(r.message); renderProfile();
+    } catch (err) { toast(err.message); }
+  });
+  $("#password-form").addEventListener("submit", async (e) => {
+    e.preventDefault(); const f = new FormData(e.target);
+    if (f.get("new_password") !== f.get("confirm_password")) {
+      toast("As senhas novas não conferem."); return;
+    }
+    try {
+      const r = await api(`${API}/profile/password`, { method: "POST", body: JSON.stringify({
+        current_password: f.get("current_password"), new_password: f.get("new_password") }) });
+      toast(r.message); renderProfile();
+    } catch (err) { toast(err.message); }
+  });
+  $("#logout-others").addEventListener("click", async () => {
+    try { const r = await api(`${API}/profile/sessions/logout-others`, { method: "POST" });
+      toast(`${r.closed} sessão(ões) encerrada(s).`); renderProfile();
+    } catch (err) { toast(err.message); }
+  });
+  $("#logout-all").addEventListener("click", async () => {
+    if (!confirm("Sair de todos os dispositivos, incluindo este?")) return;
+    await api(`${API}/profile/sessions/logout-all`, { method: "POST" }).catch(() => {});
+    location.href = "/entrar";
+  });
+  $("#delete-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!confirm("Excluir sua conta e todos os dados? Não tem volta.")) return;
+    try {
+      await api(`${API}/profile/delete-account`, { method: "POST",
+        body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())) });
+      location.href = "/entrar";
+    } catch (err) { toast(err.message); }
+  });
+}
+
 /* ---------- Boot ---------- */
 async function boot() {
+  if (location.pathname === "/confirmar-email") {
+    const token = new URLSearchParams(location.search).get("token") || "";
+    showOnly("#login-view");
+    try {
+      const r = await api("/api/v1/profile/email-change/confirm", {
+        method: "POST", body: JSON.stringify({ token }) });
+      toast(r.message + " Entre com o novo e-mail.");
+    } catch (err) { toast(err.message); }
+    history.replaceState(null, "", "/entrar");
+  }
   try {
     const me = await api("/api/v1/auth/me");
     state.user = me.user;
     state.workspace = me.workspace;
   } catch {
     const path = location.pathname;
+    if (path === "/termos" || path === "/privacidade") { showLegal(path.slice(1)); return false; }
     if (path === "/cadastro") showOnly("#register-view");
     else if (path === "/recuperar-senha") showOnly("#recovery-view");
     else { showOnly("#login-view"); if (path !== "/entrar") history.replaceState(null, "", "/entrar"); }
     return false;
   }
+  if (location.pathname === "/termos" || location.pathname === "/privacidade") {
+    showLegal(location.pathname.slice(1)); return true;
+  }
   showOnly(null);
+  const navAdmin = $("#nav-admin");
+  if (navAdmin) navAdmin.hidden = state.user.role !== "OWNER";
   if (["/entrar", "/login", "/cadastro", "/recuperar-senha"].includes(location.pathname))
     history.replaceState(null, "", "/");
   $("#user-name").textContent = state.user.name;
@@ -2256,13 +3022,48 @@ async function boot() {
   $("#user-plan").textContent = "Plano " + state.user.plan_id +
     (state.user.role === "OWNER" ? " · proprietário" : "");
   $("#user-plan").title = $("#user-plan").textContent;
-  $("#user-avatar").textContent = (state.user.name || "P").trim()[0].toUpperCase();
+  refreshUserChip();
+  if (state.user.theme) applyTheme(state.user.theme);
+  if (state.user.default_mode) setChatMode(state.user.default_mode);
   $("#workspace-name").textContent = state.workspace?.name || "";
   state.provider = await api("/api/v1/providers/status").catch(() => null);
   updateProviderChip();
-  navigate("home");
+  navigate(location.pathname === "/planos" ? "plans"
+    : location.pathname === "/perfil" ? "profile"
+    : location.pathname === "/admin" && state.user.role === "OWNER" ? "admin" : "home");
   return true;
 }
+
+/* ---------- Recuperação de senha (envia link por e-mail) ---------- */
+let recoverySubmitting = false;
+$("#recovery-form")?.addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  if (recoverySubmitting) return;
+  const email = $("#recovery-email").value.trim();
+  const errEl = $("#recovery-error");
+  const okEl = $("#recovery-ok");
+  const btn = $("#recovery-submit");
+  errEl.hidden = true;
+  okEl.hidden = true;
+  recoverySubmitting = true;
+  btn.disabled = true;
+  btn.textContent = "Enviando…";
+  try {
+    const resp = await api("/api/v1/auth/forgot-password", {
+      method: "POST", body: JSON.stringify({ email }),
+    });
+    okEl.textContent = resp.message ||
+      "Se existir uma conta com esse e-mail, enviamos um link de redefinição para ele.";
+    okEl.hidden = false;
+    btn.textContent = "Link solicitado ✓";
+  } catch (err) {
+    errEl.textContent = err.message;
+    errEl.hidden = false;
+    recoverySubmitting = false;
+    btn.disabled = false;
+    btn.textContent = "Enviar link de redefinição";
+  }
+});
 
 /* ---------- Redefinição de senha (link de uso único) ---------- */
 let resetSubmitting = false;
@@ -2310,7 +3111,7 @@ async function initReset() {
   showOnly("#reset-view");
   if (!token) {
     const errEl = $("#reset-error");
-    errEl.textContent = "Link incompleto. Peça um novo link de redefinição ao suporte.";
+    errEl.textContent = "Link incompleto. Peça um novo link na tela Esqueci minha senha.";
     errEl.hidden = false;
     $("#reset-submit").disabled = true;
     return;

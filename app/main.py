@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from . import db
 from .config import Settings, load_settings
 from .routers import (admin, artifacts, auth, billing, builder, conversations,
-                      memories, misc, projects)
+                      memories, misc, profile, projects)
 from .security import SESSION_COOKIE, user_for_token
 from .services import automations as automations_service
 
@@ -73,7 +73,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             path.startswith("/health") or path.startswith("/api/v1/auth")
             or path.startswith("/api/v1/admin") or path.startswith("/api/v1/webhooks")
             or path in {"/", "/entrar", "/login", "/cadastro", "/recuperar-senha",
-                        "/redefinir-senha", "/termos", "/privacidade",
+                        "/redefinir-senha", "/termos", "/privacidade", "/confirmar-email",
                         "/styles.css", "/app.js"}
             or path.startswith("/assets/")
         )
@@ -161,6 +161,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(builder.router)
     app.include_router(billing.router)
     app.include_router(admin.router)
+    app.include_router(profile.router)
 
     if FRONTEND_DIR.is_dir():
         app.mount(
@@ -181,6 +182,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         @app.get("/termos", include_in_schema=False)
         @app.get("/privacidade", include_in_schema=False)
         @app.get("/admin", include_in_schema=False)
+        @app.get("/perfil", include_in_schema=False)
+        @app.get("/confirmar-email", include_in_schema=False)
         def index():
             return FileResponse(FRONTEND_DIR / "index.html", headers=NO_STORE)
 

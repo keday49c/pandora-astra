@@ -38,8 +38,30 @@ def enabled_memories(user_id: int) -> list[str]:
     return items
 
 
+TONES = {
+    "amigavel": "Tom amigável e acolhedor, sem exagero.",
+    "direto": "Tom direto e objetivo; vá ao ponto.",
+    "formal": "Tom formal e profissional.",
+    "criativo": "Tom criativo, com ideias e exemplos vivos.",
+    "tecnico": "Tom técnico e preciso, com termos corretos.",
+}
+LANGUAGES = {"pt-BR": "Responda em português brasileiro.",
+             "en": "Respond in English.", "es": "Responde en español."}
+
+
 def build_system_prompt(user_id: int, mode: str) -> str:
     parts = [BASE_PROMPT, MODES[normalize_mode(mode)]["style"]]
+    try:
+        prefs = db.query_one(
+            "SELECT name,bio,language,ai_tone FROM users WHERE id=?", (user_id,))
+    except Exception:
+        prefs = None
+    if prefs:
+        pref_parts = [LANGUAGES.get(prefs["language"] or "pt-BR", LANGUAGES["pt-BR"]),
+                      TONES.get(prefs["ai_tone"] or "amigavel", TONES["amigavel"])]
+        if prefs["bio"]:
+            pref_parts.append(f"Sobre o usuário (bio do perfil): {prefs['bio'][:500]}")
+        parts.append("Preferências do perfil do usuário:\n" + "\n".join(pref_parts))
     memories = enabled_memories(user_id)
     if memories:
         listing = "\n".join(f"- {item}" for item in memories)

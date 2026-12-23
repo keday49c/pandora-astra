@@ -195,3 +195,43 @@ Atualizado em 2026-12-23. **No ar em https://astra.lamayoai.com** (HTTPS válido
   checkout Creator BRL 200 com init_point correto, página MP de
   assinatura abre, reconciliação MP executou com 0 assinaturas Astra,
   Shezeni/Gaia 200, nenhuma cobrança.
+
+## Atualização 2026-12-23 ~16:50 -03 — v0.5.0 suporte, termos, admin, reclamações e perfil
+
+- Suporte oficial **usaesuporte@gmail.com** (correção do David; nenhuma
+  ocorrência do endereço errado no app) no rodapé, Planos, Configurações/
+  Ajuda, recuperação de senha, Termos e Privacidade, sempre mailto clicável.
+- /termos (15 seções) e /privacidade (11 seções) em PT-BR claro: objeto,
+  conta, Free limitado, planos/cotas, pagamento/renovação/cancelamento,
+  arrependimento CDC art. 49 + Decreto 7.962/2013 (7 dias, devolução
+  imediata atualizada, mesmo canal, confirmação), uso aceitável, IA e
+  responsabilidade, PI do usuário, LGPD (bases, direitos art. 18, prazo
+  15 dias, retenção, Marco Civil 6 meses), disponibilidade, suspensão,
+  alterações com aviso, foro brasileiro. Cadastro exige checkbox de aceite
+  (versão/data gravadas). CNPJ/razão social/endereço: pendentes de
+  confirmação do David, não inventados.
+- Painel Admin completo só OWNER (menu lateral Admin + /admin + botão em
+  Configurações): visão geral com gráficos, usuários (busca, plano, uso,
+  bloquear/desbloquear, troca manual auditada, reset por link),
+  assinaturas/webhooks MP/Stripe + reconciliação de pendentes, consumo/
+  tokens/ledger por usuário/plano/serviço, projetos/conversas/jobs com
+  reembolso de cota, Governor CPU/RAM/GPU/disco/filas ao vivo, saúde/
+  versão/erros/webhooks/auditoria, preços/cotas editáveis com efeito no
+  backend (links externos MP/Stripe já criados mantêm valor até atualizar
+  no provedor) e modo manutenção honesto. Atualiza a cada 30s.
+- Reclamações e Sugestões: canal visível (rodapé, Ajuda, Configurações,
+  perfil, telas de acesso) para logado e visitante, tipos
+  reclamação/sugestão/elogio/dúvida, protocolo ASTRA-AAAAMMDD-XXXXXX,
+  grava no banco, caixa de entrada no Admin (responder/arquivar/status),
+  notificação para usaesuporte@gmail.com via Azure Email com status real
+  registrado (sent/not_configured/failed), honeypot + rate limit.
+- Perfil configurável (/perfil, clique no nome/avatar ou menu Meu perfil):
+  foto com upload validado, nome, bio, e-mail com confirmação por link,
+  senha, idioma, tema, tom e modo padrão da IA (aplicados no chat),
+  plano/cotas com upgrade, sessões/sair de outros/todos, exportar dados
+  ZIP, excluir conta com senha + EXCLUIR (OWNER protegido). Nome/avatar
+  refletem na sidebar na hora.
+- Testes: suíte completa 133 passaram + 5 falhas transitórias de frentes
+  paralelas que passaram na reexecução individual (builder x2, flow,
+  media x2); testes novos admin/legal/suporte 4/4 e perfil 2/2.
+  Screenshots locais em ~/workspace/pandora-astra/provas-admin-perfil/.

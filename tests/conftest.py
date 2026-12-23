@@ -32,7 +32,7 @@ def client(tmp_path):
 
 def register(client, email="dono@exemplo.com", name="Dono", password="senha-forte-1"):
     resp = client.post("/api/v1/auth/register",
-                       json={"name": name, "email": email, "password": password})
+                       json={"name": name, "email": email, "password": password, "accept_terms": True})
     assert resp.status_code == 201, resp.text
     return resp
 

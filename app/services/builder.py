@@ -1,4 +1,4 @@
-"""Builder v0.4 inicial: site/programa web, jogo 2D e documento reais.
+"""Builder v0.4 inicial: site/programa web, jogo 2D, jogo 3D e documento reais.
 
 Geração via IA real (GPT-6.3 Astra/Azure) quando configurada: o modelo
 devolve JSON {name, files:[{path, content}]} validado (caminhos seguros,
@@ -22,7 +22,7 @@ from ..config import Settings
 from ..security import now_iso
 from . import ai as ai_service
 
-KINDS = ("site", "code", "game", "document")
+KINDS = ("site", "code", "game", "game3d", "document")
 MAX_FILES = 20
 MAX_FILE_BYTES = 200_000
 MAX_TOTAL_BYTES = 1_000_000
@@ -33,8 +33,18 @@ SAFE_PATH_RE = re.compile(r"^[A-Za-z0-9._\-/ ]+$")
 
 _KIND_LABEL = {
     "site": "site", "code": "programa web", "game": "jogo 2D",
-    "document": "documento",
+    "game3d": "jogo 3D", "document": "documento",
 }
+
+# Three.js fixado via CDN (único asset externo permitido no jogo 3D; o
+# preview é CSP sandbox sem script-src, então a CDN carrega e o código
+# gerado continua sem acesso à origem da plataforma).
+THREE_VERSION = "0.160.0"
+THREE_CDN_BASE = f"https://cdn.jsdelivr.net/npm/three@{THREE_VERSION}"
+THREE_IMPORTMAP = (
+    '{"imports": {"three": "' + THREE_CDN_BASE + '/build/three.module.js", '
+    '"three/addons/": "' + THREE_CDN_BASE + '/examples/jsm/"}}'
+)
 
 
 class GenerationError(Exception):
@@ -103,6 +113,32 @@ async def _generate_with_ai(settings: Settings, kind: str, prompt: str,
             "game.js com Canvas 2D, teclado (setas/WASD), botões de toque, "
             "pontuação, fim de jogo e reiniciar. Sem bibliotecas externas"
         )
+    elif kind == "game3d":
+        spec = (
+            "um jogo 3D jogável no navegador com Three.js/WebGL, nos "
+            "arquivos index.html, styles.css e game3d.js. O index.html "
+            "DEVE carregar o Three.js exatamente por este importmap: "
+            f'<script type="importmap">{THREE_IMPORTMAP}</script> '
+            'seguido de <script type="module" src="game3d.js"></script>, '
+            'e o game3d.js deve começar com '
+            '\'import * as THREE from "three";\'. Cena 3D real: '
+            "WebGLRenderer com sombras, câmera perspectiva que segue o "
+            "jogador, iluminação (ambiente/hemisférica + direcional), "
+            "chão, cenário e personagens/objetos procedurais feitos com "
+            "geometrias do Three.js (sem modelos/imagens/sons externos — "
+            "o único recurso externo permitido é a CDN do Three.js "
+            "acima). Gênero conforme o pedido (corrida, plataforma, "
+            "arena/tiro, exploração ou o que o usuário pediu), com "
+            "objetivo claro, pontuação, HUD visível (pontos/tempo ou "
+            "vidas), telas de início, fim de jogo e botão de reiniciar. "
+            "Controles completos: teclado (WASD/setas + ação), mouse "
+            "(arrastar gira a câmera; roda do mouse dá zoom) e toque "
+            "(joystick virtual ou botões na tela). Som opcional gerado "
+            "com WebAudio (osciladores, sem arquivos de áudio) com botão "
+            "de ligar/desligar. Responsivo (redimensiona com a janela), "
+            "requestAnimationFrame com delta de tempo, e mensagem "
+            "honesta na tela se o WebGL ou a CDN não carregarem"
+        )
     else:
         spec = (
             "um site/programa web completo e funcional: index.html, "
@@ -158,9 +194,16 @@ async def _generate_with_ai(settings: Settings, kind: str, prompt: str,
     else:
         raise last_exc  # type: ignore[misc]
     files = validate_generated_files(data.get("files"))
-    if kind in ("site", "code", "game") and not any(
+    if kind in ("site", "code", "game", "game3d") and not any(
             f["path"] == "index.html" for f in files):
         raise ValueError("A IA não gerou index.html (preview impossível).")
+    if kind == "game3d":
+        # Sem Three.js/WebGL de verdade não é jogo 3D: cai para o template
+        # 3D jogável (rotulado) em vez de entregar um falso 3D.
+        joined = "\n".join(f["content"] for f in files)
+        if "three" not in joined.lower() or "WebGLRenderer" not in joined:
+            raise ValueError(
+                "A IA não gerou um jogo 3D com Three.js/WebGLRenderer.")
     return str(data.get("name") or name or prompt[:60]).strip()[:120], files, usage
 
 
@@ -446,6 +489,1119 @@ toque para coletar as estrelas sem bater nas paredes nem em si mesmo.
     ]
 
 
+_GAME3D_CSS = """:root {
+  --accent: __ACCENT__;
+  --panel: rgba(10, 14, 30, 0.82);
+  --text: #f4f6fc;
+  --muted: #aebadd;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; }
+body {
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  background: #070b1e; color: var(--text);
+  -webkit-user-select: none; user-select: none;
+  touch-action: none;
+}
+#scene-container { position: fixed; inset: 0; }
+#scene-container canvas { display: block; cursor: grab; }
+#scene-container canvas:active { cursor: grabbing; }
+
+#hud {
+  position: fixed; top: 12px; left: 12px; z-index: 10;
+  display: flex; flex-wrap: wrap; gap: 8px; max-width: calc(100vw - 24px);
+  pointer-events: none;
+}
+.pill {
+  background: var(--panel); border: 1px solid rgba(255,255,255,.16);
+  border-radius: 999px; padding: 7px 14px; font-size: 15px;
+  backdrop-filter: blur(6px); box-shadow: 0 4px 18px rgba(0,0,0,.35);
+}
+.pill strong { color: var(--accent); }
+#hud-lives { color: #ff647c; letter-spacing: 2px; }
+#hud-time.danger { color: #ff647c; animation: pulse 1s infinite; }
+@keyframes pulse { 50% { opacity: .45; } }
+
+#top-actions {
+  position: fixed; top: 12px; right: 12px; z-index: 10;
+  display: flex; gap: 8px;
+}
+button {
+  font: inherit; font-weight: 700; cursor: pointer;
+  background: var(--panel); color: var(--text);
+  border: 1px solid rgba(255,255,255,.2); border-radius: 999px;
+  padding: 8px 16px; backdrop-filter: blur(6px);
+}
+button:hover { border-color: var(--accent); color: var(--accent); }
+button.big {
+  background: var(--accent); color: #0b0e16; border: 0;
+  font-size: 20px; padding: 14px 42px; border-radius: 14px;
+  box-shadow: 0 8px 30px rgba(0,0,0,.45);
+}
+button.big:hover { filter: brightness(1.12); color: #0b0e16; }
+
+.overlay {
+  position: fixed; inset: 0; z-index: 20;
+  display: flex; align-items: center; justify-content: center;
+  padding: 16px; pointer-events: none;
+  background: radial-gradient(ellipse at center, transparent 30%, rgba(3,5,14,.55) 100%);
+}
+.overlay[hidden] { display: none; }
+.panel {
+  pointer-events: auto; text-align: center;
+  background: var(--panel); border: 1px solid rgba(255,255,255,.16);
+  border-radius: 22px; padding: 28px 34px; max-width: 560px; width: 100%;
+  backdrop-filter: blur(10px); box-shadow: 0 18px 60px rgba(0,0,0,.55);
+  max-height: calc(100vh - 32px); overflow-y: auto;
+}
+.panel.small { max-width: 320px; }
+.badge {
+  display: inline-block; margin: 0 0 8px; padding: 4px 12px;
+  border: 1px solid var(--accent); border-radius: 999px;
+  color: var(--accent); font-size: 12px; font-weight: 800; letter-spacing: 2px;
+}
+.panel h1 { margin: 4px 0 10px; font-size: clamp(28px, 6vw, 44px); line-height: 1.1; }
+.objective { font-size: 17px; line-height: 1.55; margin: 0 0 10px; }
+.pedido { color: var(--muted); font-size: 13px; margin: 0 0 16px; }
+.controls-grid {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 8px 18px;
+  text-align: left; font-size: 14px; color: var(--muted); margin: 0 0 20px;
+}
+kbd {
+  background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.25);
+  border-bottom-width: 3px; border-radius: 6px; padding: 1px 7px;
+  font-family: inherit; font-size: 12px; color: var(--text); white-space: nowrap;
+}
+.best { color: var(--muted); font-size: 14px; min-height: 18px; margin: 12px 0 0; }
+.final-score { font-size: 22px; margin: 6px 0 20px; }
+.final-score strong { color: var(--accent); }
+.load-error {
+  color: #ffb547; background: rgba(255,181,71,.12);
+  border: 1px solid rgba(255,181,71,.5); border-radius: 12px;
+  padding: 10px 14px; font-size: 14px; line-height: 1.5;
+}
+
+#touch-controls { display: none; }
+body.touch #touch-controls { display: block; }
+@media (pointer: coarse) { #touch-controls { display: block; } }
+#joystick {
+  position: fixed; left: 22px; bottom: 34px; z-index: 15;
+  width: 124px; height: 124px; border-radius: 50%;
+  background: rgba(255,255,255,.08); border: 2px solid rgba(255,255,255,.25);
+  backdrop-filter: blur(4px); touch-action: none;
+}
+#joystick-knob {
+  position: absolute; left: 50%; top: 50%;
+  width: 54px; height: 54px; border-radius: 50%;
+  background: var(--accent); opacity: .9;
+  transform: translate(-50%, -50%);
+  box-shadow: 0 6px 20px rgba(0,0,0,.45);
+}
+#btn-jump {
+  position: fixed; right: 26px; bottom: 52px; z-index: 15;
+  width: 96px; height: 96px; border-radius: 50%;
+  background: var(--accent); color: #0b0e16; border: 0;
+  font-size: 16px; font-weight: 900; letter-spacing: 1px;
+  box-shadow: 0 8px 26px rgba(0,0,0,.45); touch-action: none;
+}
+#btn-jump:active { filter: brightness(1.2); }
+
+footer {
+  position: fixed; left: 0; right: 0; bottom: 8px; z-index: 5;
+  text-align: center; color: rgba(220,228,250,.55);
+  font-size: 12px; pointer-events: none; padding: 0 12px;
+}
+@media (max-width: 560px) {
+  .controls-grid { grid-template-columns: 1fr; }
+  .panel { padding: 20px; }
+  .pill { font-size: 13px; padding: 6px 10px; }
+  .pill-wide { display: none; }
+}
+"""
+
+
+_GAME3D_JS = """// Jogo 3D jogável (Three.js/WebGL): arena procedural — colete os itens
+// luminosos antes do tempo acabar, desviando dos drones. Sem assets
+// externos além do Three.js (CDN via importmap no index.html).
+import * as THREE from "three";
+
+const CONFIG = __CONFIG_JSON__;
+const ARENA_RADIUS = 28;
+const $ = (id) => document.getElementById(id);
+
+// RNG com semente: o layout da arena nasce do pedido (determinístico).
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return function () {
+    a |= 0; a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const rand = mulberry32(CONFIG.seed);
+
+// ------------------------------------------------------------------ som
+let audioCtx = null;
+let soundOn = true;
+function ensureAudio() {
+  if (!audioCtx) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (AC) audioCtx = new AC();
+  }
+  if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
+}
+function beep(freq, dur, type, volume, delay) {
+  if (!soundOn || !audioCtx) return;
+  const t0 = audioCtx.currentTime + (delay || 0);
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.type = type || "sine";
+  osc.frequency.setValueAtTime(freq, t0);
+  gain.gain.setValueAtTime(volume || 0.12, t0);
+  gain.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+  osc.connect(gain).connect(audioCtx.destination);
+  osc.start(t0); osc.stop(t0 + dur + 0.02);
+}
+const sfx = {
+  collect() { beep(880, 0.12, "sine", 0.14); beep(1318, 0.18, "sine", 0.12, 0.07); },
+  hit() { beep(160, 0.3, "sawtooth", 0.16); beep(90, 0.35, "square", 0.1, 0.05); },
+  jump() { beep(420, 0.14, "triangle", 0.1); },
+  click() { beep(660, 0.07, "triangle", 0.1); },
+  win() { [523, 659, 784, 1046].forEach((f, i) => beep(f, 0.28, "triangle", 0.14, i * 0.13)); },
+  lose() { [392, 330, 262, 196].forEach((f, i) => beep(f, 0.32, "triangle", 0.13, i * 0.16)); },
+};
+
+// ------------------------------------------------------------------ cena
+const container = $("scene-container");
+let renderer;
+try {
+  renderer = new THREE.WebGLRenderer({ antialias: true });
+} catch (err) {
+  const el = $("load-error");
+  if (el) el.hidden = false;
+  throw err;
+}
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.12;
+container.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(CONFIG.sky);
+scene.fog = new THREE.Fog(CONFIG.sky, 55, 140);
+const camera = new THREE.PerspectiveCamera(
+  58, window.innerWidth / window.innerHeight, 0.1, 300);
+
+const accent = new THREE.Color(CONFIG.accent);
+scene.add(new THREE.HemisphereLight(0xbdd2ff, 0x1a2038, 0.85));
+const sun = new THREE.DirectionalLight(0xfff2dd, 2.1);
+sun.position.set(26, 38, 14);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.left = -36; sun.shadow.camera.right = 36;
+sun.shadow.camera.top = 36; sun.shadow.camera.bottom = -36;
+sun.shadow.camera.far = 110;
+scene.add(sun);
+const accentGlow = new THREE.PointLight(accent, 60, 60, 1.6);
+accentGlow.position.set(0, 9, 0);
+scene.add(accentGlow);
+
+// Céu: estrelas, lua e montanhas procedurais.
+(function buildSky() {
+  const starGeo = new THREE.BufferGeometry();
+  const pos = [];
+  for (let i = 0; i < 900; i++) {
+    const theta = rand() * Math.PI * 2;
+    const phi = Math.acos(rand() * 0.92);
+    const r = 150;
+    pos.push(r * Math.sin(phi) * Math.cos(theta), r * Math.cos(phi) + 4,
+             r * Math.sin(phi) * Math.sin(theta));
+  }
+  starGeo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  scene.add(new THREE.Points(starGeo, new THREE.PointsMaterial({
+    color: 0xdfe8ff, size: 1.5, sizeAttenuation: false, fog: false })));
+  const moon = new THREE.Mesh(
+    new THREE.SphereGeometry(7, 32, 32),
+    new THREE.MeshBasicMaterial({ color: 0xf5efdc, fog: false }));
+  moon.position.set(-62, 52, -95);
+  scene.add(moon);
+  const halo = new THREE.Mesh(
+    new THREE.SphereGeometry(9.5, 32, 32),
+    new THREE.MeshBasicMaterial({ color: 0xf5efdc, transparent: true,
+      opacity: 0.14, fog: false }));
+  halo.position.copy(moon.position);
+  scene.add(halo);
+  const mountainMat = new THREE.MeshStandardMaterial({
+    color: 0x111a33, roughness: 1, flatShading: true });
+  for (let i = 0; i < 16; i++) {
+    const angle = (i / 16) * Math.PI * 2 + rand() * 0.25;
+    const dist = 78 + rand() * 26;
+    const h = 14 + rand() * 22;
+    const peak = new THREE.Mesh(
+      new THREE.ConeGeometry(13 + rand() * 12, h, 5), mountainMat);
+    peak.position.set(Math.cos(angle) * dist, h / 2 - 1, Math.sin(angle) * dist);
+    peak.rotation.y = rand() * Math.PI;
+    scene.add(peak);
+  }
+})();
+
+// Arena: chão, grade polar, anéis luminosos, parede de energia, pilares.
+const colliders = []; // {x, z, r}
+(function buildArena() {
+  const ground = new THREE.Mesh(
+    new THREE.CircleGeometry(ARENA_RADIUS + 14, 64),
+    new THREE.MeshStandardMaterial({ color: CONFIG.ground, roughness: 0.95 }));
+  ground.rotation.x = -Math.PI / 2;
+  ground.receiveShadow = true;
+  scene.add(ground);
+  const grid = new THREE.PolarGridHelper(ARENA_RADIUS, 16, 7, 64,
+    accent.getHex(), 0x2a3560);
+  grid.position.y = 0.02;
+  grid.material.transparent = true;
+  grid.material.opacity = 0.35;
+  scene.add(grid);
+  [10, 19, ARENA_RADIUS - 0.4].forEach((radius, i) => {
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(radius - 0.14, radius + 0.14, 80),
+      new THREE.MeshBasicMaterial({ color: accent, transparent: true,
+        opacity: i === 2 ? 0.95 : 0.4, side: THREE.DoubleSide }));
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.04;
+    scene.add(ring);
+  });
+  const wall = new THREE.Mesh(
+    new THREE.CylinderGeometry(ARENA_RADIUS, ARENA_RADIUS, 3.4, 64, 1, true),
+    new THREE.MeshBasicMaterial({ color: accent, transparent: true,
+      opacity: 0.13, side: THREE.DoubleSide, depthWrite: false }));
+  wall.position.y = 1.7;
+  scene.add(wall);
+  const rim = new THREE.Mesh(
+    new THREE.TorusGeometry(ARENA_RADIUS, 0.09, 10, 90),
+    new THREE.MeshBasicMaterial({ color: accent }));
+  rim.rotation.x = Math.PI / 2;
+  rim.position.y = 3.4;
+  scene.add(rim);
+
+  const pillarMat = new THREE.MeshStandardMaterial({
+    color: 0x27335c, roughness: 0.65, metalness: 0.25, flatShading: true });
+  const capMat = new THREE.MeshStandardMaterial({
+    color: 0x111111, emissive: accent, emissiveIntensity: 1.6 });
+  for (let i = 0; i < 11; i++) {
+    const angle = (i / 11) * Math.PI * 2 + 0.35 + rand() * 0.3;
+    const dist = 13 + rand() * 11;
+    const x = Math.cos(angle) * dist, z = Math.sin(angle) * dist;
+    const h = 2.2 + rand() * 3.4;
+    const pillar = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.85, 1.1, h, 7), pillarMat);
+    pillar.position.set(x, h / 2, z);
+    pillar.castShadow = true; pillar.receiveShadow = true;
+    scene.add(pillar);
+    const cap = new THREE.Mesh(new THREE.OctahedronGeometry(0.42), capMat);
+    cap.position.set(x, h + 0.55, z);
+    cap.name = "cap";
+    scene.add(cap);
+    colliders.push({ x, z, r: 1.35 });
+  }
+  // Rochas flutuantes decorativas fora da arena.
+  const rockMat = new THREE.MeshStandardMaterial({
+    color: 0x2c3a68, roughness: 0.9, flatShading: true });
+  for (let i = 0; i < 9; i++) {
+    const angle = rand() * Math.PI * 2;
+    const dist = 38 + rand() * 22;
+    const rock = new THREE.Mesh(
+      new THREE.DodecahedronGeometry(1 + rand() * 2.2), rockMat);
+    rock.position.set(Math.cos(angle) * dist, 4 + rand() * 9,
+                      Math.sin(angle) * dist);
+    rock.rotation.set(rand() * 3, rand() * 3, rand() * 3);
+    rock.name = "rock";
+    rock.userData.baseY = rock.position.y;
+    rock.userData.phase = rand() * Math.PI * 2;
+    scene.add(rock);
+  }
+})();
+
+// ---------------------------------------------------------------- jogador
+function buildPlayer() {
+  const group = new THREE.Group();
+  const bodyMat = new THREE.MeshStandardMaterial({
+    color: accent, roughness: 0.35, metalness: 0.15 });
+  const darkMat = new THREE.MeshStandardMaterial({
+    color: 0x141a2e, roughness: 0.4, metalness: 0.4 });
+  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.52, 0.62, 8, 20), bodyMat);
+  body.position.y = 1.02; body.castShadow = true;
+  group.add(body);
+  const belly = new THREE.Mesh(new THREE.SphereGeometry(0.4, 24, 24),
+    new THREE.MeshStandardMaterial({ color: 0xf4f6fc, roughness: 0.5 }));
+  belly.position.set(0, 0.88, 0.3); belly.scale.set(0.85, 1, 0.55);
+  group.add(belly);
+  const visor = new THREE.Mesh(new THREE.SphereGeometry(0.42, 24, 24), darkMat);
+  visor.position.set(0, 1.52, 0.16); visor.scale.set(1, 0.82, 0.78);
+  visor.castShadow = true;
+  group.add(visor);
+  const eyeMat = new THREE.MeshBasicMaterial({ color: 0x9ff3ff });
+  [-0.15, 0.15].forEach((x) => {
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.065, 12, 12), eyeMat);
+    eye.position.set(x, 1.56, 0.5);
+    group.add(eye);
+  });
+  const antenna = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.03, 0.03, 0.5, 8), darkMat);
+  antenna.position.set(0, 2.02, 0);
+  group.add(antenna);
+  const antennaBall = new THREE.Mesh(new THREE.SphereGeometry(0.11, 14, 14),
+    new THREE.MeshStandardMaterial({ color: 0x111111, emissive: 0xffb547,
+      emissiveIntensity: 2.2 }));
+  antennaBall.position.set(0, 2.32, 0);
+  antennaBall.name = "antennaBall";
+  group.add(antennaBall);
+  const arms = [];
+  [-0.62, 0.62].forEach((x) => {
+    const arm = new THREE.Group();
+    arm.position.set(x, 1.28, 0);
+    const limb = new THREE.Mesh(new THREE.CapsuleGeometry(0.15, 0.42, 6, 12), bodyMat);
+    limb.position.y = -0.32; limb.castShadow = true;
+    arm.add(limb);
+    group.add(arm);
+    arms.push(arm);
+  });
+  [-0.26, 0.26].forEach((x) => {
+    const foot = new THREE.Mesh(new THREE.SphereGeometry(0.21, 16, 16), darkMat);
+    foot.position.set(x, 0.14, 0.08); foot.scale.set(1, 0.6, 1.35);
+    foot.castShadow = true;
+    group.add(foot);
+  });
+  const light = new THREE.PointLight(accent, 14, 11, 1.8);
+  light.position.set(0, 2.2, 0);
+  group.add(light);
+  group.userData.arms = arms;
+  return group;
+}
+const player = buildPlayer();
+scene.add(player);
+
+// ------------------------------------------------------- itens e drones
+const crystalMat = new THREE.MeshStandardMaterial({
+  color: 0x222222, emissive: accent, emissiveIntensity: 1.9,
+  roughness: 0.2, metalness: 0.1, flatShading: true });
+const crystalCoreMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+let crystals = [];
+function spawnCrystals() {
+  crystals.forEach((c) => scene.remove(c.group));
+  crystals = [];
+  for (let i = 0; i < CONFIG.totalCrystals; i++) {
+    const angle = rand() * Math.PI * 2;
+    const dist = 5 + rand() * (ARENA_RADIUS - 8);
+    const high = i % 3 === 2; // 1/3 exige pulo
+    const y = high ? 2.15 : 1.15;
+    const group = new THREE.Group();
+    const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.55), crystalMat);
+    gem.scale.y = 1.55; gem.castShadow = true;
+    group.add(gem);
+    const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.2), crystalCoreMat);
+    core.scale.y = 1.55;
+    group.add(core);
+    const haloRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.85, 0.035, 8, 40),
+      new THREE.MeshBasicMaterial({ color: accent, transparent: true, opacity: 0.75 }));
+    haloRing.rotation.x = Math.PI / 2;
+    group.add(haloRing);
+    group.position.set(Math.cos(angle) * dist, y, Math.sin(angle) * dist);
+    scene.add(group);
+    crystals.push({ group, gem, haloRing, baseY: y,
+                    phase: rand() * Math.PI * 2, taken: false });
+  }
+}
+// Feixe de luz no item mais próximo (guia visual do objetivo).
+const beacon = new THREE.Mesh(
+  new THREE.CylinderGeometry(0.32, 0.55, 16, 20, 1, true),
+  new THREE.MeshBasicMaterial({ color: accent, transparent: true,
+    opacity: 0.22, side: THREE.DoubleSide, depthWrite: false }));
+beacon.position.y = 8;
+scene.add(beacon);
+
+function buildDrone() {
+  const group = new THREE.Group();
+  const shellMat = new THREE.MeshStandardMaterial({
+    color: 0x39415e, roughness: 0.35, metalness: 0.65, flatShading: true });
+  const body = new THREE.Mesh(new THREE.SphereGeometry(0.52, 20, 16), shellMat);
+  body.scale.y = 0.78; body.castShadow = true;
+  group.add(body);
+  const eye = new THREE.Mesh(new THREE.SphereGeometry(0.17, 16, 16),
+    new THREE.MeshStandardMaterial({ color: 0x220000, emissive: 0xff2e4d,
+      emissiveIntensity: 3 }));
+  eye.position.set(0, 0.02, 0.46);
+  group.add(eye);
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.78, 0.06, 10, 36),
+    new THREE.MeshStandardMaterial({ color: 0x141a2e, roughness: 0.4,
+      metalness: 0.6 }));
+  ring.rotation.x = Math.PI / 2;
+  ring.name = "rotor";
+  group.add(ring);
+  [-0.78, 0.78].forEach((x) => {
+    const blade = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.03, 0.12), shellMat);
+    blade.position.set(x, 0.16, 0);
+    blade.name = "blade";
+    group.add(blade);
+  });
+  const light = new THREE.PointLight(0xff2e4d, 6, 7, 1.8);
+  group.add(light);
+  return group;
+}
+let drones = [];
+function spawnDrones() {
+  drones.forEach((d) => scene.remove(d.group));
+  drones = [];
+  for (let i = 0; i < 4; i++) {
+    const group = buildDrone();
+    const angle = (i / 4) * Math.PI * 2 + 0.6;
+    group.position.set(Math.cos(angle) * 20, 1.7, Math.sin(angle) * 20);
+    scene.add(group);
+    drones.push({ group, vel: new THREE.Vector3(),
+                  phase: rand() * Math.PI * 2, orbitAngle: angle });
+  }
+}
+
+// Partículas de coleta/dano (pool simples de explosões).
+const bursts = [];
+function burst(position, color, count) {
+  const geo = new THREE.BufferGeometry();
+  const pos = new Float32Array(count * 3);
+  const vel = [];
+  for (let i = 0; i < count; i++) {
+    pos.set([position.x, position.y, position.z], i * 3);
+    vel.push(new THREE.Vector3(
+      (Math.random() - 0.5) * 7, Math.random() * 6 + 1, (Math.random() - 0.5) * 7));
+  }
+  geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  const points = new THREE.Points(geo, new THREE.PointsMaterial({
+    color, size: 0.22, transparent: true, opacity: 1 }));
+  scene.add(points);
+  bursts.push({ points, vel, life: 0.8 });
+}
+function updateBursts(dt) {
+  for (let i = bursts.length - 1; i >= 0; i--) {
+    const b = bursts[i];
+    b.life -= dt;
+    const attr = b.points.geometry.getAttribute("position");
+    for (let j = 0; j < b.vel.length; j++) {
+      b.vel[j].y -= 9 * dt;
+      attr.setXYZ(j,
+        attr.getX(j) + b.vel[j].x * dt,
+        Math.max(0.1, attr.getY(j) + b.vel[j].y * dt),
+        attr.getZ(j) + b.vel[j].z * dt);
+    }
+    attr.needsUpdate = true;
+    b.points.material.opacity = Math.max(0, b.life / 0.8);
+    if (b.life <= 0) {
+      scene.remove(b.points);
+      b.points.geometry.dispose();
+      b.points.material.dispose();
+      bursts.splice(i, 1);
+    }
+  }
+}
+
+// ----------------------------------------------------------------- estado
+let state = "menu"; // menu | playing | paused | ended
+let score = 0, collected = 0, lives = CONFIG.lives;
+let timeLeft = CONFIG.timeLimit, invulnerable = 0, elapsed = 0;
+const playerVel = new THREE.Vector3();
+let playerY = 0, velY = 0, grounded = true, facing = 0, walkCycle = 0;
+let camYaw = 0.6, camPitch = 0.42, camDist = 15;
+const camTarget = new THREE.Vector3();
+let best = 0;
+try { best = Number(localStorage.getItem("pandora-game3d-best") || 0); } catch (e) { best = 0; }
+if (best > 0) $("best-score").textContent = "🏆 Recorde: " + best + " pontos";
+
+function formatTime(seconds) {
+  const s = Math.max(0, Math.ceil(seconds));
+  return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+}
+function updateHud() {
+  $("hud-score").textContent = score;
+  $("hud-crystals").textContent = collected + "/" + CONFIG.totalCrystals +
+    " " + CONFIG.collectible;
+  const timeEl = $("hud-time");
+  timeEl.textContent = formatTime(timeLeft);
+  timeEl.classList.toggle("danger", state === "playing" && timeLeft <= 15);
+  $("hud-lives").textContent =
+    "♥".repeat(Math.max(0, lives)) + "♡".repeat(Math.max(0, CONFIG.lives - lives));
+}
+function resetGame() {
+  score = 0; collected = 0; lives = CONFIG.lives;
+  timeLeft = CONFIG.timeLimit; invulnerable = 0; elapsed = 0;
+  player.position.set(0, 0, 6);
+  playerVel.set(0, 0, 0); playerY = 0; velY = 0; facing = Math.PI;
+  camYaw = 0; camPitch = 0.42; camDist = 15;
+  camTarget.copy(player.position);
+  player.visible = true;
+  spawnCrystals();
+  spawnDrones();
+  updateHud();
+}
+function startGame() {
+  ensureAudio();
+  resetGame();
+  state = "playing";
+  $("start-screen").hidden = true;
+  $("end-screen").hidden = true;
+  $("pause-screen").hidden = true;
+  sfx.click();
+}
+function endGame(won, message) {
+  state = "ended";
+  if (won) {
+    const bonus = Math.ceil(timeLeft) * 10;
+    score += bonus;
+    message += " Bônus de tempo: +" + bonus + " pontos.";
+    sfx.win();
+    burst(player.position.clone().add(new THREE.Vector3(0, 2, 0)),
+          accent.getHex(), 90);
+  } else {
+    sfx.lose();
+  }
+  if (score > best) {
+    best = score;
+    try { localStorage.setItem("pandora-game3d-best", String(best)); } catch (e) {}
+  }
+  $("end-badge").textContent = won ? "🏆 VITÓRIA" : "FIM DE JOGO";
+  $("end-title").textContent = won ? "Você venceu!" : "Fim de jogo";
+  $("end-message").textContent = message;
+  $("end-score").textContent = score;
+  $("end-screen").hidden = false;
+  updateHud();
+}
+function togglePause(force) {
+  if (state !== "playing" && state !== "paused") return;
+  const pause = force !== undefined ? force : state === "playing";
+  state = pause ? "paused" : "playing";
+  $("pause-screen").hidden = !pause;
+  $("btn-pause").textContent = pause ? "▶ Continuar" : "⏸ Pausar";
+}
+$("btn-start").addEventListener("click", startGame);
+$("btn-restart").addEventListener("click", startGame);
+$("btn-resume").addEventListener("click", () => togglePause(false));
+$("btn-pause").addEventListener("click", () => { ensureAudio(); togglePause(); });
+$("btn-sound").addEventListener("click", () => {
+  soundOn = !soundOn;
+  $("btn-sound").textContent = soundOn ? "🔊 Som ligado" : "🔇 Som desligado";
+  if (soundOn) { ensureAudio(); sfx.click(); }
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && state === "playing") togglePause(true);
+});
+
+// ------------------------------------------------------------------ input
+const keys = new Set();
+document.addEventListener("keydown", (ev) => {
+  const key = ev.key.toLowerCase();
+  if (["arrowup", "arrowdown", "arrowleft", "arrowright", " "].includes(key)) {
+    ev.preventDefault();
+  }
+  keys.add(key);
+  if (key === " " && state === "playing") jump();
+  if (key === "p" || key === "escape") togglePause();
+  if (key === "enter" && state !== "playing") startGame();
+});
+document.addEventListener("keyup", (ev) => keys.delete(ev.key.toLowerCase()));
+
+function jump() {
+  if (!grounded) return;
+  grounded = false;
+  velY = 8.6;
+  ensureAudio();
+  sfx.jump();
+}
+
+// Mouse/toque na cena: arrastar gira a câmera; roda do mouse dá zoom.
+let dragging = null;
+renderer.domElement.addEventListener("pointerdown", (ev) => {
+  dragging = { id: ev.pointerId, x: ev.clientX, y: ev.clientY };
+  renderer.domElement.setPointerCapture(ev.pointerId);
+});
+renderer.domElement.addEventListener("pointermove", (ev) => {
+  if (!dragging || ev.pointerId !== dragging.id) return;
+  camYaw -= (ev.clientX - dragging.x) * 0.0055;
+  camPitch = THREE.MathUtils.clamp(
+    camPitch + (ev.clientY - dragging.y) * 0.004, 0.08, 1.25);
+  dragging.x = ev.clientX; dragging.y = ev.clientY;
+});
+["pointerup", "pointercancel"].forEach((name) =>
+  renderer.domElement.addEventListener(name, () => { dragging = null; }));
+renderer.domElement.addEventListener("wheel", (ev) => {
+  ev.preventDefault();
+  camDist = THREE.MathUtils.clamp(camDist + ev.deltaY * 0.02, 8, 26);
+}, { passive: false });
+
+// Joystick virtual + botão de pular (toque).
+const joy = { x: 0, y: 0, id: null };
+const joystickEl = $("joystick");
+const knobEl = $("joystick-knob");
+function joyMove(ev) {
+  const rect = joystickEl.getBoundingClientRect();
+  let dx = ev.clientX - (rect.left + rect.width / 2);
+  let dy = ev.clientY - (rect.top + rect.height / 2);
+  const max = rect.width / 2 - 8;
+  const len = Math.hypot(dx, dy);
+  if (len > max) { dx = (dx / len) * max; dy = (dy / len) * max; }
+  joy.x = dx / max; joy.y = -dy / max;
+  knobEl.style.transform =
+    "translate(calc(-50% + " + dx + "px), calc(-50% + " + dy + "px))";
+}
+joystickEl.addEventListener("pointerdown", (ev) => {
+  document.body.classList.add("touch");
+  joy.id = ev.pointerId;
+  joystickEl.setPointerCapture(ev.pointerId);
+  joyMove(ev);
+  ev.preventDefault();
+});
+joystickEl.addEventListener("pointermove", (ev) => {
+  if (ev.pointerId === joy.id) joyMove(ev);
+});
+["pointerup", "pointercancel"].forEach((name) =>
+  joystickEl.addEventListener(name, () => {
+    joy.id = null; joy.x = 0; joy.y = 0;
+    knobEl.style.transform = "translate(-50%, -50%)";
+  }));
+$("btn-jump").addEventListener("pointerdown", (ev) => {
+  document.body.classList.add("touch");
+  ev.preventDefault();
+  if (state === "playing") jump();
+});
+window.addEventListener("touchstart", () =>
+  document.body.classList.add("touch"), { once: true, passive: true });
+window.addEventListener("resize", () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+// ------------------------------------------------------------------ loop
+function inputVector() {
+  let x = joy.x, y = joy.y;
+  if (keys.has("w") || keys.has("arrowup")) y += 1;
+  if (keys.has("s") || keys.has("arrowdown")) y -= 1;
+  if (keys.has("d") || keys.has("arrowright")) x += 1;
+  if (keys.has("a") || keys.has("arrowleft")) x -= 1;
+  const len = Math.hypot(x, y);
+  if (len > 1) { x /= len; y /= len; }
+  return { x, y };
+}
+function nearestCrystal() {
+  let bestCrystal = null, bestDist = Infinity;
+  crystals.forEach((c) => {
+    if (c.taken) return;
+    const d = c.group.position.distanceTo(player.position);
+    if (d < bestDist) { bestDist = d; bestCrystal = c; }
+  });
+  return { crystal: bestCrystal, dist: bestDist };
+}
+
+function updatePlaying(dt) {
+  elapsed += dt;
+  timeLeft -= dt;
+  invulnerable = Math.max(0, invulnerable - dt);
+  if (timeLeft <= 0) {
+    timeLeft = 0;
+    updateHud();
+    endGame(false, "O tempo acabou com " + collected + " de " +
+      CONFIG.totalCrystals + " " + CONFIG.collectible + " coletados.");
+    return;
+  }
+  // Movimento relativo à câmera.
+  const input = inputVector();
+  const sprint = keys.has("shift") ? 1.5 : 1;
+  const speed = 9 * sprint;
+  const forward = new THREE.Vector3(-Math.sin(camYaw), 0, -Math.cos(camYaw));
+  const right = new THREE.Vector3(Math.cos(camYaw), 0, -Math.sin(camYaw));
+  const wish = forward.multiplyScalar(input.y).add(right.multiplyScalar(input.x));
+  const moving = wish.lengthSq() > 0.001;
+  if (moving) wish.normalize().multiplyScalar(speed);
+  playerVel.lerp(wish, 1 - Math.exp(-10 * dt));
+  player.position.addScaledVector(playerVel, dt);
+  // Limites da arena + colisão com pilares.
+  const radial = Math.hypot(player.position.x, player.position.z);
+  if (radial > ARENA_RADIUS - 1) {
+    const scale = (ARENA_RADIUS - 1) / radial;
+    player.position.x *= scale; player.position.z *= scale;
+  }
+  colliders.forEach((c) => {
+    const dx = player.position.x - c.x, dz = player.position.z - c.z;
+    const d = Math.hypot(dx, dz);
+    if (d > 0.001 && d < c.r) {
+      player.position.x = c.x + (dx / d) * c.r;
+      player.position.z = c.z + (dz / d) * c.r;
+    }
+  });
+  // Pulo/gravidade.
+  if (!grounded) {
+    velY -= 23 * dt;
+    playerY += velY * dt;
+    if (playerY <= 0) { playerY = 0; velY = 0; grounded = true; }
+  }
+  const speedNow = playerVel.length();
+  walkCycle += dt * (4 + speedNow * 1.1);
+  const bob = grounded && speedNow > 0.6
+    ? Math.abs(Math.sin(walkCycle)) * 0.13 : Math.sin(elapsed * 2.2) * 0.04;
+  player.position.y = playerY + bob;
+  if (speedNow > 0.6) {
+    const targetFacing = Math.atan2(playerVel.x, playerVel.z);
+    let diff = targetFacing - facing;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    facing += diff * Math.min(1, 12 * dt);
+  }
+  player.rotation.y = facing;
+  player.rotation.x = THREE.MathUtils.clamp(speedNow * 0.012, 0, 0.16);
+  const swing = grounded ? Math.sin(walkCycle) * Math.min(1, speedNow / 8) * 0.8 : -0.7;
+  player.userData.arms[0].rotation.x = swing;
+  player.userData.arms[1].rotation.x = -swing;
+  player.visible = invulnerable <= 0 || Math.floor(elapsed * 10) % 2 === 0;
+
+  // Coleta.
+  crystals.forEach((c) => {
+    if (c.taken) return;
+    const dx = c.group.position.x - player.position.x;
+    const dz = c.group.position.z - player.position.z;
+    const dy = c.group.position.y - (playerY + 1.1);
+    if (Math.hypot(dx, dz) < 1.8 && Math.abs(dy) < 1.75) {
+      c.taken = true;
+      c.group.visible = false;
+      collected += 1;
+      score += 100;
+      sfx.collect();
+      burst(c.group.position.clone(), accent.getHex(), 34);
+      if (collected >= CONFIG.totalCrystals) {
+        endGame(true, "Todos os " + CONFIG.collectible +
+          " foram coletados. A arena é sua!");
+        return;
+      }
+      updateHud();
+    }
+  });
+  if (state !== "playing") return;
+
+  // Drones perseguem (e aceleram conforme você coleta).
+  const droneSpeed = Math.min(6.4, 3.4 + collected * 0.28);
+  drones.forEach((d) => {
+    const toPlayer = player.position.clone()
+      .add(new THREE.Vector3(0, 1.3, 0)).sub(d.group.position);
+    const dist = toPlayer.length();
+    const desired = toPlayer.normalize().multiplyScalar(droneSpeed);
+    drones.forEach((other) => {
+      if (other === d) return;
+      const away = d.group.position.clone().sub(other.group.position);
+      const awayDist = away.length();
+      if (awayDist > 0.01 && awayDist < 3.4) {
+        desired.add(away.normalize().multiplyScalar(2.2));
+      }
+    });
+    d.vel.lerp(desired, 1 - Math.exp(-1.7 * dt));
+    d.group.position.addScaledVector(d.vel, dt);
+    d.group.position.y = 1.65 + Math.sin(elapsed * 3 + d.phase) * 0.28 +
+      Math.max(0, playerY - 0.4) * 0.55;
+    const droneRadial = Math.hypot(d.group.position.x, d.group.position.z);
+    if (droneRadial > ARENA_RADIUS - 0.8) {
+      const scale = (ARENA_RADIUS - 0.8) / droneRadial;
+      d.group.position.x *= scale; d.group.position.z *= scale;
+    }
+    d.group.rotation.y = Math.atan2(
+      player.position.x - d.group.position.x,
+      player.position.z - d.group.position.z);
+    d.group.rotation.x = THREE.MathUtils.clamp(d.vel.length() * 0.045, 0, 0.3);
+    if (dist < 1.55 && invulnerable <= 0) {
+      lives -= 1;
+      invulnerable = 2;
+      sfx.hit();
+      burst(player.position.clone().add(new THREE.Vector3(0, 1.3, 0)),
+            0xff2e4d, 40);
+      const knock = player.position.clone().sub(d.group.position);
+      knock.y = 0;
+      if (knock.lengthSq() > 0.01) {
+        playerVel.add(knock.normalize().multiplyScalar(11));
+      }
+      updateHud();
+      if (lives <= 0) {
+        endGame(false, "Os " + CONFIG.enemy + " derrubaram você com " +
+          collected + " de " + CONFIG.totalCrystals + " " +
+          CONFIG.collectible + " coletados.");
+      }
+    }
+  });
+  updateHud();
+}
+
+function updateAmbient(dt, t) {
+  crystals.forEach((c) => {
+    if (c.taken) return;
+    c.gem.rotation.y += dt * 2.4;
+    c.haloRing.rotation.z += dt * 1.4;
+    c.group.position.y = c.baseY + Math.sin(t * 2.1 + c.phase) * 0.22;
+  });
+  const near = nearestCrystal();
+  if (near.crystal && state !== "ended") {
+    beacon.visible = true;
+    beacon.position.x = near.crystal.group.position.x;
+    beacon.position.z = near.crystal.group.position.z;
+    beacon.material.opacity = 0.16 + Math.sin(t * 4) * 0.07;
+    $("hud-distance").textContent = "Próximo " + CONFIG.singular + ": " +
+      Math.max(0, Math.round(near.dist)) + "m";
+  } else {
+    beacon.visible = false;
+    $("hud-distance").textContent = CONFIG.objective;
+  }
+  drones.forEach((d) => {
+    d.group.traverse((child) => {
+      if (child.name === "rotor") child.rotation.z += dt * 9;
+      if (child.name === "blade") child.rotation.y += dt * 26;
+    });
+    if (state === "menu" || state === "ended") {
+      d.orbitAngle += dt * 0.22;
+      d.group.position.set(
+        Math.cos(d.orbitAngle) * 19,
+        2.4 + Math.sin(t * 1.6 + d.phase) * 0.5,
+        Math.sin(d.orbitAngle) * 19);
+      d.group.rotation.y = -d.orbitAngle;
+    }
+  });
+  scene.traverse((child) => {
+    if (child.name === "cap") {
+      child.rotation.y += dt * 1.8;
+      child.position.y += Math.sin(t * 2 + child.position.x) * dt * 0.12;
+    } else if (child.name === "rock") {
+      child.rotation.y += dt * 0.16;
+      child.position.y = child.userData.baseY +
+        Math.sin(t * 0.7 + child.userData.phase) * 0.7;
+    }
+  });
+  const ball = player.getObjectByName("antennaBall");
+  if (ball) ball.scale.setScalar(1 + Math.sin(t * 5) * 0.18);
+}
+
+const clock = new THREE.Clock();
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  const t = clock.elapsedTime;
+  if (state === "playing") updatePlaying(dt);
+  if (state !== "paused") {
+    updateAmbient(dt, t);
+    updateBursts(dt);
+    if (state === "menu" || state === "ended") {
+      camYaw += dt * 0.14; // órbita lenta: a cena vende o jogo no menu
+      player.position.y = Math.sin(t * 2.2) * 0.05;
+      player.rotation.y = Math.sin(t * 0.5) * 0.5 + Math.PI;
+    }
+  }
+  camTarget.lerp(
+    player.position.clone().add(new THREE.Vector3(0, 1.6, 0)),
+    1 - Math.exp(-6 * dt));
+  camera.position.set(
+    camTarget.x + Math.sin(camYaw) * Math.cos(camPitch) * camDist,
+    camTarget.y + Math.sin(camPitch) * camDist,
+    camTarget.z + Math.cos(camYaw) * Math.cos(camPitch) * camDist);
+  camera.lookAt(camTarget);
+  renderer.render(scene, camera);
+}
+
+resetGame();
+state = "menu";
+updateHud();
+animate();
+window.__pandoraGame3dReady = true;
+"""
+def _game3d_theme(prompt: str) -> dict:
+    """Tema do template 3D a partir das palavras do pedido (título/cor/
+    objetivo mudam; a mecânica arena/coletar/desviar é a mesma)."""
+    text = prompt.lower()
+    themes = [
+        (("corrida", "carro", "racing", "velocidade", "pista"),
+         "anéis de energia", "anel de energia", "drones rivais",
+         "#0a1024", "#131c38"),
+        (("espaço", "espaco", "nave", "planeta", "galáxia", "galaxia",
+          "astronauta", "lua"),
+         "cristais estelares", "cristal estelar", "drones sentinelas",
+         "#05071a", "#101736"),
+        (("oceano", "mar ", "praia", "submarino", "água", "agua"),
+         "pérolas luminosas", "pérola luminosa", "drones aquáticos",
+         "#04202b", "#0a3542"),
+        (("floresta", "natureza", "árvore", "arvore", "jardim"),
+         "sementes de luz", "semente de luz", "vespas robóticas",
+         "#071a10", "#12301e"),
+        (("castelo", "medieval", "dragão", "dragao", "reino", "cavaleiro"),
+         "gemas do reino", "gema do reino", "guardiões voadores",
+         "#160a2b", "#241243"),
+        (("cidade", "urbano", "rua", "prédio", "predio"),
+         "núcleos de energia", "núcleo de energia", "drones de patrulha",
+         "#0b0f1e", "#1a2138"),
+        (("plataforma", "pulo", "pular", "salto"),
+         "estrelas cadentes", "estrela cadente", "drones guardiões",
+         "#0a0d26", "#181d42"),
+        (("tiro", "arena", "combate", "batalha", "guerra"),
+         "núcleos de plasma", "núcleo de plasma", "drones de combate",
+         "#1a0812", "#2e1220"),
+    ]
+    for keywords, collectible, singular, enemy, sky, ground in themes:
+        if any(word in text for word in keywords):
+            break
+    else:
+        collectible, singular, enemy = "cristais", "cristal", "drones"
+        sky, ground = "#070b1e", "#141b36"
+    return {
+        "collectible": collectible, "singular": singular, "enemy": enemy,
+        "sky": sky, "ground": ground,
+        "objective": (
+            f"Colete todos os {collectible} antes do tempo acabar, "
+            f"desviando dos {enemy}. Pule para alcançar os mais altos!"
+        ),
+    }
+
+
+def _template_game3d(prompt: str, name: str) -> list[dict]:
+    """Fallback FORTE do jogo 3D: arena Three.js completa e jogável
+    (coletar cristais fugindo de drones), procedural, sem assets além
+    da CDN do Three.js. Rotulado como template no README e no rodapé."""
+    title = _title_from(prompt, name)
+    accent = _accent(prompt)
+    theme = _game3d_theme(prompt)
+    esc_title, esc_prompt = html.escape(title), html.escape(prompt)
+    esc_objective = html.escape(theme["objective"])
+    seed = int(hashlib.sha256(prompt.encode("utf-8")).hexdigest()[:8], 16)
+    config = {
+        "title": title, "accent": accent, "sky": theme["sky"],
+        "ground": theme["ground"], "collectible": theme["collectible"],
+        "singular": theme["singular"], "enemy": theme["enemy"],
+        "objective": theme["objective"], "seed": seed,
+        "totalCrystals": 12, "timeLimit": 90, "lives": 3,
+    }
+    index = f"""<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>{esc_title} — jogo 3D</title>
+<link rel="stylesheet" href="styles.css">
+<script type="importmap">{THREE_IMPORTMAP}</script>
+</head>
+<body>
+<div id="scene-container" aria-label="Cena 3D do jogo"></div>
+
+<div id="hud" aria-live="polite">
+  <div class="pill">⭐ Pontos <strong id="hud-score">0</strong></div>
+  <div class="pill">💎 <span id="hud-crystals">0/12</span></div>
+  <div class="pill">⏱ <strong id="hud-time">1:30</strong></div>
+  <div class="pill" id="hud-lives" title="Vidas">♥♥♥</div>
+  <div class="pill pill-wide">🎯 <span id="hud-distance">—</span></div>
+</div>
+
+<div id="top-actions">
+  <button id="btn-sound" type="button" title="Ligar/desligar o som">🔊 Som ligado</button>
+  <button id="btn-pause" type="button" title="Pausar (P)">⏸ Pausar</button>
+</div>
+
+<section id="start-screen" class="overlay">
+  <div class="panel">
+    <p class="badge">JOGO 3D · THREE.JS</p>
+    <h1>{esc_title}</h1>
+    <p class="objective">{esc_objective}</p>
+    <p class="pedido">Pedido: “{esc_prompt}”</p>
+    <div class="controls-grid">
+      <span><kbd>W A S D</kbd> / <kbd>←↑↓→</kbd> mover</span>
+      <span><kbd>Espaço</kbd> pular</span>
+      <span><kbd>Shift</kbd> correr</span>
+      <span>🖱 arrastar gira a câmera · roda = zoom</span>
+      <span>📱 joystick + botão PULAR no toque</span>
+      <span><kbd>P</kbd> pausar</span>
+    </div>
+    <button id="btn-start" class="big" type="button">▶ Jogar</button>
+    <p class="best" id="best-score"></p>
+    <p class="load-error" id="load-error" hidden>Não foi possível carregar o
+    Three.js da CDN ou o WebGL não está disponível neste navegador.
+    Verifique a conexão e recarregue a página.</p>
+  </div>
+</section>
+
+<section id="end-screen" class="overlay" hidden>
+  <div class="panel">
+    <p class="badge" id="end-badge">FIM DE JOGO</p>
+    <h1 id="end-title">Fim de jogo</h1>
+    <p class="objective" id="end-message"></p>
+    <p class="final-score">Pontuação: <strong id="end-score">0</strong></p>
+    <button id="btn-restart" class="big" type="button">↻ Jogar de novo</button>
+  </div>
+</section>
+
+<section id="pause-screen" class="overlay" hidden>
+  <div class="panel small">
+    <h1>Pausado</h1>
+    <button id="btn-resume" class="big" type="button">▶ Continuar</button>
+  </div>
+</section>
+
+<div id="touch-controls">
+  <div id="joystick" aria-label="Joystick de movimento"><div id="joystick-knob"></div></div>
+  <button id="btn-jump" type="button">PULAR</button>
+</div>
+
+<footer>Gerado pela Pandora Astra · template estruturado 3D (IA indisponível nesta geração)</footer>
+<script>
+  // Se o módulo 3D não subir (CDN fora do ar / sem WebGL), avisa na tela.
+  setTimeout(function () {{
+    if (!window.__pandoraGame3dReady) {{
+      var el = document.getElementById("load-error");
+      if (el) el.hidden = false;
+    }}
+  }}, 9000);
+</script>
+<script type="module" src="game3d.js"></script>
+</body>
+</html>
+"""
+    styles = _GAME3D_CSS.replace("__ACCENT__", accent)
+    game_js = _GAME3D_JS.replace(
+        "__CONFIG_JSON__", json.dumps(config, ensure_ascii=False))
+    readme = f"""# {title} — jogo 3D
+
+{prompt}
+
+Jogo 3D jogável gerado pela **Pandora Astra** (template estruturado —
+a IA estava indisponível nesta geração; peça uma edição por prompt com
+a IA ativa para transformar tema/mecânica do seu jeito).
+
+## Objetivo
+{theme["objective"]}
+
+## Como jogar
+Abra `index.html` (ou o preview da Pandora Astra) e clique em **Jogar**.
+Precisa de internet para carregar o Three.js da CDN (único recurso
+externo; todo o resto é procedural, sem imagens/modelos/sons externos).
+
+- **WASD / setas** — mover · **Espaço** — pular · **Shift** — correr
+- **Mouse** — arrastar gira a câmera, roda do mouse dá zoom
+- **Toque** — joystick virtual + botão PULAR
+- **P** — pausar · botão de som liga/desliga os efeitos (WebAudio)
+
+Colete os {theme["collectible"]} (100 pontos cada), desvie dos
+{theme["enemy"]} (cada toque custa 1 vida; você tem 3) e termine antes
+do tempo para ganhar bônus. O feixe de luz marca o item mais próximo.
+
+## Arquivos
+- `index.html` — página, HUD e telas (início/fim/pausa) + importmap do Three.js {THREE_VERSION}
+- `styles.css` — visual do HUD/painéis/controles de toque
+- `game3d.js` — cena Three.js/WebGL, física simples, drones, partículas e som
+"""
+    return [
+        {"path": "index.html", "content": index},
+        {"path": "styles.css", "content": styles},
+        {"path": "game3d.js", "content": game_js},
+        {"path": "README.md", "content": readme},
+    ]
+
+
 def _template_document(prompt: str, name: str) -> list[dict]:
     title = _title_from(prompt, name)
     doc = f"""# {title}
@@ -490,6 +1646,8 @@ com a IA ativa para a Pandora Astra redigir esta parte por você.
 
 
 def template_files(kind: str, prompt: str, name: str) -> list[dict]:
+    if kind == "game3d":
+        return _template_game3d(prompt, name)
     if kind == "game":
         return _template_game(prompt, name)
     if kind == "document":

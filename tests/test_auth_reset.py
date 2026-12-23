@@ -17,7 +17,7 @@ def test_cadastro_entra_direto_e_duplicado_da_409(client):
     assert client.get("/api/v1/auth/me").status_code == 200
     dup = client.post(
         "/api/v1/auth/register",
-        json={"name": "Outro", "email": "dono@exemplo.com", "password": "outra-senha-1"},
+        json={"name": "Outro", "email": "dono@exemplo.com", "password": "outra-senha-1", "accept_terms": True},
     )
     assert dup.status_code == 409
 
@@ -150,3 +150,60 @@ def test_app_js_sem_cache_e_com_timeout(client):
 def test_css_hidden_nao_e_anulado_por_display_flex(client):
     css = client.get("/styles.css").text
     assert "[hidden]{display:none!important}" in css.replace(" ", "")
+
+
+def test_recuperar_senha_tem_campo_e_botao_visiveis(client):
+    html = client.get("/recuperar-senha").text
+    recovery = html.split('id="recovery-view"')[1].split('id="shell"')[0]
+    assert 'id="recovery-form"' in recovery
+    assert 'id="recovery-email"' in recovery and 'type="email"' in recovery
+    assert "Enviar link de redefinição" in recovery
+    assert "ao suporte" not in recovery
+    js = client.get("/app.js").text
+    assert "/api/v1/auth/forgot-password" in js
+
+
+def test_forgot_password_envia_email_e_nao_enumera(client, monkeypatch):
+    from app.routers import auth as auth_router
+    auth_router._forgot_hits.clear()
+    register(client)
+    enviados = []
+    import app.services.email as email_service
+
+    def fake_send(settings, to, name, reset_url):
+        enviados.append((to, reset_url))
+        return "op-1"
+
+    monkeypatch.setattr(email_service, "send_password_reset_email", fake_send)
+    ok = client.post("/api/v1/auth/forgot-password",
+                     json={"email": "Dono@Exemplo.com"})
+    assert ok.status_code == 200
+    assert len(enviados) == 1 and enviados[0][0] == "dono@exemplo.com"
+    assert "/redefinir-senha?token=" in enviados[0][1]
+    # Token do e-mail funciona de verdade (uso único).
+    token = enviados[0][1].split("token=")[1]
+    check = client.post("/api/v1/auth/reset-password/check", json={"token": token})
+    assert check.status_code == 200
+    # Conta inexistente: mesma resposta, nenhum e-mail.
+    ghost = client.post("/api/v1/auth/forgot-password",
+                        json={"email": "ninguem@exemplo.com"})
+    assert ghost.status_code == 200
+    assert ghost.json() == ok.json()
+    assert len(enviados) == 1
+
+
+def test_forgot_password_rate_limit(client, monkeypatch):
+    from app.routers import auth as auth_router
+    auth_router._forgot_hits.clear()
+    register(client)
+    enviados = []
+    import app.services.email as email_service
+    monkeypatch.setattr(
+        email_service, "send_password_reset_email",
+        lambda settings, to, name, url: enviados.append(to) or "op",
+    )
+    for _ in range(5):
+        resp = client.post("/api/v1/auth/forgot-password",
+                           json={"email": "dono@exemplo.com"})
+        assert resp.status_code == 200  # resposta igual mesmo limitado
+    assert len(enviados) == 3  # teto por e-mail/hora

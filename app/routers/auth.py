@@ -1,9 +1,12 @@
 """Cadastro, login, logout. Primeiro cadastro = OWNER com workspace próprio."""
 from __future__ import annotations
 
+import logging
 import re
+import time
+from collections import defaultdict
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from .. import db
@@ -11,6 +14,7 @@ from ..deps import current_user, get_settings, public_user, workspace_of
 from ..security import (
     SESSION_COOKIE,
     consume_password_reset_token,
+    create_password_reset_token,
     create_session,
     delete_session,
     delete_user_sessions,
@@ -22,11 +26,36 @@ from ..security import (
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+log = logging.getLogger("pandora.auth")
+
+# Rate limit da recuperação: por e-mail e por IP (janela de 1h, em memória).
+_forgot_hits: dict[str, list[float]] = defaultdict(list)
+FORGOT_WINDOW_SECONDS = 3600
+FORGOT_MAX_PER_EMAIL = 3
+FORGOT_MAX_PER_IP = 10
+FORGOT_MESSAGE = (
+    "Se existir uma conta com esse e-mail, enviamos um link de redefinição "
+    "para ele. O link vale por 60 minutos — confira também o spam."
+)
+
+
+def _forgot_allowed(key: str, limit: int) -> bool:
+    now = time.time()
+    hits = [t for t in _forgot_hits[key] if now - t < FORGOT_WINDOW_SECONDS]
+    _forgot_hits[key] = hits
+    if len(hits) >= limit:
+        return False
+    hits.append(now)
+    return True
+
+
+TERMS_VERSION = "2026-12-23"
 
 
 class RegisterIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     email: str = Field(max_length=200)
+    accept_terms: bool = False
     password: str = Field(min_length=8, max_length=200)
 
 
@@ -53,15 +82,21 @@ def register(payload: RegisterIn, request: Request, response: Response):
     email = payload.email.strip().lower()
     if not EMAIL_RE.match(email):
         raise HTTPException(status_code=422, detail="E-mail inválido.")
+    if not payload.accept_terms:
+        raise HTTPException(
+            status_code=422,
+            detail="Para criar a conta, aceite os Termos de Uso e a Política de Privacidade.")
     if db.query_one("SELECT id FROM users WHERE email = ?", (email,)):
         raise HTTPException(status_code=409, detail="Já existe conta com este e-mail.")
     is_first = db.query_one("SELECT COUNT(*) AS c FROM users")["c"] == 0
     role = "OWNER" if is_first else "USER"
     now = now_iso()
     user_id = db.execute(
-        "INSERT INTO users (email, name, password_hash, role, plan_id, created_at)"
-        " VALUES (?, ?, ?, ?, 'starter', ?)",
-        (email, payload.name.strip(), hash_password(payload.password), role, now),
+        "INSERT INTO users (email, name, password_hash, role, plan_id,"
+        " terms_accepted_at, terms_version, created_at)"
+        " VALUES (?, ?, ?, ?, 'free', ?, ?, ?)",
+        (email, payload.name.strip(), hash_password(payload.password), role,
+         now, TERMS_VERSION, now),
     )
     workspace_id = db.execute(
         "INSERT INTO workspaces (owner_id, name, created_at) VALUES (?, ?, ?)",
@@ -84,9 +119,50 @@ def login(payload: LoginIn, request: Request, response: Response):
     )
     if user is None or not verify_password(payload.password, user["password_hash"]):
         raise HTTPException(status_code=401, detail="E-mail ou senha incorretos.")
+    if user["blocked"] and user["role"] != "OWNER":
+        raise HTTPException(
+            status_code=403,
+            detail="Conta bloqueada. Fale com o suporte: usaesuporte@gmail.com.")
     token = create_session(user["id"], get_settings(request).session_ttl_hours)
     _set_cookie(response, request, token)
     return {"user": public_user(user), "workspace_id": workspace_of(user)}
+
+
+class ForgotPasswordIn(BaseModel):
+    email: str = Field(max_length=200)
+
+
+def _send_reset_email(settings, user) -> None:
+    """Roda em background; token/link nunca vão para log."""
+    from ..services.email import send_password_reset_email
+
+    token = create_password_reset_token(user["id"])
+    reset_url = f"{settings.public_base_url}/redefinir-senha?token={token}"
+    try:
+        send_password_reset_email(settings, user["email"], user["name"], reset_url)
+        log.info("e-mail de redefinição enviado (usuário %s)", user["id"])
+    except Exception as exc:  # noqa: BLE001 - resposta já foi genérica
+        log.warning("falha ao enviar e-mail de redefinição: %s", type(exc).__name__)
+
+
+@router.post("/forgot-password")
+def forgot_password(payload: ForgotPasswordIn, request: Request,
+                    background: BackgroundTasks):
+    """Solicita link de redefinição por e-mail.
+
+    Anti-enumeração: a resposta é sempre a mesma, exista ou não a conta.
+    Rate limit por e-mail e por IP; acima do limite, nada é enviado e a
+    resposta continua igual.
+    """
+    email = payload.email.strip().lower()
+    ip = request.client.host if request.client else "desconhecido"
+    allowed = _forgot_allowed(f"email:{email}", FORGOT_MAX_PER_EMAIL)
+    allowed = _forgot_allowed(f"ip:{ip}", FORGOT_MAX_PER_IP) and allowed
+    if allowed and EMAIL_RE.match(email):
+        user = db.query_one("SELECT * FROM users WHERE email = ?", (email,))
+        if user is not None:
+            background.add_task(_send_reset_email, get_settings(request), user)
+    return {"ok": True, "message": FORGOT_MESSAGE}
 
 
 class ResetCheckIn(BaseModel):

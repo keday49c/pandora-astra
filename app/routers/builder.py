@@ -53,7 +53,7 @@ EXECUTABLE_UNAVAILABLE_REASON = (
 
 
 class GenerateIn(BaseModel):
-    kind: str = Field(default="site", max_length=20)  # site|code|game|document
+    kind: str = Field(default="site", max_length=20)  # site|code|game|game3d|document
     prompt: str = Field(min_length=3, max_length=4000)
     name: str = Field(default="", max_length=120)
     project_id: int | None = None
@@ -320,7 +320,7 @@ def resume_pending_jobs(settings) -> dict:
 
 @router.post("/builder/generate", status_code=202)
 async def builder_generate(payload: GenerateIn, request: Request):
-    """Enfileira a geração (site/code/game/document) e responde na hora.
+    """Enfileira a geração (site/code/game/game3d/document) e responde na hora.
 
     Acompanhe em GET /api/v1/builder/jobs/{job_id} ou .../stream (SSE).
     """
@@ -554,6 +554,13 @@ def capabilities(request: Request):
          "endpoint": "/api/v1/builder/generate", "method": "POST",
          "kind": "game",
          "description": "Jogo Canvas/JS jogável no preview.",
+         "reason": generation_note},
+        {"id": "game_3d", "name": "Criar jogo 3D", "status": "available",
+         "endpoint": "/api/v1/builder/generate", "method": "POST",
+         "kind": "game3d",
+         "description": "Jogo 3D Three.js/WebGL jogável no preview "
+                        "(teclado, mouse e toque), com HUD, objetivo e "
+                        "pontuação.",
          "reason": generation_note},
         {"id": "document", "name": "Escrever documento",
          "status": "available", "endpoint": "/api/v1/builder/generate",

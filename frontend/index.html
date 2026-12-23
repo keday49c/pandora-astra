@@ -31,6 +31,8 @@
       </form>
       <p class="muted small">Ainda não tem conta? <a href="/cadastro">Cadastre-se</a></p>
       <p class="muted small"><a href="/recuperar-senha">Esqueci minha senha</a></p>
+      <p class="muted small">Suporte: <a href="mailto:usaesuporte@gmail.com">usaesuporte@gmail.com</a> · <a href="/termos">Termos</a> · <a href="/privacidade">Privacidade</a></p>
+      <p class="muted small"><button class="footer-link" data-feedback type="button">Reclamações e Sugestões</button></p>
     </div>
   </section>
 
@@ -54,11 +56,15 @@
           <input id="register-password-confirm" name="new-password-confirm" type="password" autocomplete="new-password" required minlength="8" maxlength="200">
         </label>
         <label class="show-pass"><input id="register-show-password" type="checkbox"> Mostrar senha</label>
+        <label class="terms-check"><input id="register-accept-terms" type="checkbox" required>
+          <span>Li e aceito os <a href="/termos" target="_blank" rel="noopener">Termos de Uso</a> e a
+          <a href="/privacidade" target="_blank" rel="noopener">Política de Privacidade</a>.</span></label>
         <p id="register-error" class="form-error" role="alert" hidden></p>
         <p id="register-ok" class="form-ok" role="status" hidden></p>
         <button id="register-submit" class="btn btn-primary btn-block" type="submit">Criar conta</button>
       </form>
       <p class="muted small">Já tem conta? <a href="/entrar">Entrar</a></p>
+      <p class="muted small">Suporte: <a href="mailto:usaesuporte@gmail.com">usaesuporte@gmail.com</a></p>
     </div>
   </section>
 
@@ -91,9 +97,25 @@
       <img src="/assets/logo.svg" alt="" class="auth-logo">
       <h1>Pandora <span>Astra</span></h1>
       <p class="muted">Esqueceu a senha ou não consegue entrar?</p>
-      <p class="muted small">Peça um link de redefinição ao suporte. O link é pessoal, vale por até 60 minutos, só pode ser usado uma vez e abre uma tela própria só para você definir a nova senha — sem pedir nome nem e-mail de novo.</p>
+      <p class="muted small">Digite o e-mail da sua conta e enviamos um link pessoal de redefinição. O link vale por até 60 minutos, só pode ser usado uma vez e abre uma tela própria só para você definir a nova senha.</p>
+      <form id="recovery-form" method="post" action="/recuperar-senha">
+        <label>E-mail
+          <input id="recovery-email" name="username" type="email" autocomplete="username" required maxlength="200" placeholder="seu@email.com">
+        </label>
+        <p id="recovery-error" class="form-error" role="alert" hidden></p>
+        <p id="recovery-ok" class="form-ok" role="status" hidden></p>
+        <button id="recovery-submit" class="btn btn-primary btn-block" type="submit">Enviar link de redefinição</button>
+      </form>
       <p class="muted small"><a href="/entrar">Voltar para entrar</a> · <a href="/cadastro">Criar conta</a></p>
+      <p class="muted small">Não chegou o e-mail? Fale com o suporte:
+        <a href="mailto:usaesuporte@gmail.com">usaesuporte@gmail.com</a></p>
+      <p class="muted small"><button class="footer-link" data-feedback type="button">Reclamações e Sugestões</button></p>
     </div>
+  </section>
+
+  <!-- Termos / Privacidade (públicos) -->
+  <section id="legal-view" class="legal-view" hidden>
+    <article id="legal-content" class="legal-card"></article>
   </section>
 
   <!-- Aplicação -->
@@ -109,22 +131,25 @@
         <button class="nav-item" data-view="home" type="button"><span class="nav-icon">⌂</span><span class="nav-label">Início</span></button>
         <button class="nav-item" data-view="conversations" type="button"><span class="nav-icon">◐</span><span class="nav-label">Conversas</span></button>
         <button class="nav-item nav-item-code" data-view="code" type="button"><span class="nav-icon" aria-hidden="true">&lt;/&gt;</span><span class="nav-label">Programação</span></button>
+        <button id="nav-game3d" class="nav-item nav-item-game3d" type="button" title="Criar um jogo 3D jogável no navegador"><span class="nav-icon nav-icon-3d" aria-hidden="true">3D</span><span class="nav-label">Criar jogo 3D</span></button>
         <button class="nav-item" data-view="projects" type="button"><span class="nav-icon">▦</span><span class="nav-label">Projetos</span></button>
         <button class="nav-item" data-view="artifacts" type="button"><span class="nav-icon">✦</span><span class="nav-label">Artefatos</span></button>
         <button class="nav-item" data-view="tasks" type="button"><span class="nav-icon">☰</span><span class="nav-label">Tarefas</span></button>
         <button class="nav-item" data-view="usage" type="button"><span class="nav-icon">◔</span><span class="nav-label">Consumo</span></button>
         <button class="nav-item" data-view="plans" type="button"><span class="nav-icon">◆</span><span class="nav-label">Planos</span></button>
+        <button class="nav-item" data-view="profile" type="button"><span class="nav-icon">◉</span><span class="nav-label">Meu perfil</span></button>
         <button class="nav-item" data-view="settings" type="button"><span class="nav-icon">⚙</span><span class="nav-label">Configurações</span></button>
+        <button id="nav-admin" class="nav-item nav-item-admin" data-view="admin" type="button" hidden><span class="nav-icon">♛</span><span class="nav-label">Admin</span></button>
       </nav>
       <div class="sidebar-foot">
         <div id="provider-chip" class="provider-chip" title="Estado do provedor de IA"><span class="provider-dot" aria-hidden="true"></span><span class="provider-text">IA: verificando…</span></div>
-        <div class="user-chip">
+        <button class="user-chip" id="user-chip" type="button" title="Abrir meu perfil">
           <div class="avatar" id="user-avatar">P</div>
           <div class="nav-label user-meta">
             <div id="user-name" class="user-name">—</div>
             <div id="user-plan" class="muted small user-plan">—</div>
           </div>
-        </div>
+        </button>
       </div>
     </aside>
 
@@ -143,12 +168,20 @@
       </header>
 
       <main id="content" class="content" tabindex="-1"></main>
+      <footer class="app-footer">
+        <span>Pandora Astra</span>
+        <a href="mailto:usaesuporte@gmail.com">Suporte: usaesuporte@gmail.com</a>
+        <button class="footer-link" data-feedback type="button">Reclamações e Sugestões</button>
+        <a href="/termos">Termos de Uso</a>
+        <a href="/privacidade">Privacidade</a>
+      </footer>
 
       <nav class="bottom-nav" aria-label="Navegação móvel">
         <button data-view="home" type="button"><span>⌂</span>Início</button>
         <button data-view="conversations" type="button"><span>◐</span>Conversas</button>
         <button id="bottom-create" class="bottom-create" type="button" aria-label="Criar"><span>+</span>Criar</button>
         <button data-view="code" type="button"><span aria-hidden="true">&lt;/&gt;</span>Código</button>
+        <button id="bottom-game3d" class="bottom-game3d" type="button" title="Criar um jogo 3D jogável no navegador"><span class="nav-icon-3d" aria-hidden="true">3D</span>Jogo 3D</button>
         <button data-view="projects" type="button"><span>▦</span>Projetos</button>
       </nav>
     </div>

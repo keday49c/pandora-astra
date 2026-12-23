@@ -61,6 +61,10 @@ class Settings:
     # Agendador de automações (ligado em produção via env; testes desligam
     # porque constroem Settings direto, sem passar por load_settings).
     automation_scheduler: bool = False
+    # E-mail transacional (Azure Communication Email, domínio verificado
+    # mail.lamayoai.com) via identidade gerenciada da VM — sem chave.
+    azure_email_endpoint: str = ""
+    azure_email_sender: str = ""
 
     @property
     def db_path(self) -> Path:
@@ -115,4 +119,8 @@ def load_settings() -> Settings:
         public_base_url=os.environ.get(
             "PANDORA_PUBLIC_BASE_URL", "https://astra.lamayoai.com"
         ).strip().rstrip("/"),
+        azure_email_endpoint=os.environ.get(
+            "AZURE_EMAIL_ENDPOINT", ""
+        ).strip().rstrip("/"),
+        azure_email_sender=os.environ.get("AZURE_EMAIL_SENDER", "").strip(),
     )
