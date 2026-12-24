@@ -8,20 +8,25 @@ reserva RAM antecipadamente nem cria workers além do medido.
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import shutil
 import subprocess
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 
 _START = time.time()
 _gpu_cache: dict = {"at": 0.0, "value": None}
 _lock = threading.Lock()
+_condition = threading.Condition(_lock)
 _in_use: dict[str, int] = {}
-_semaphores: dict[str, threading.BoundedSemaphore] = {}
-_semaphore_limits: dict[str, int] = {}
+_waiting: dict[str, int] = {}
+_in_use_by_caller: dict[str, int] = {}
+_waiting_by_caller: dict[str, int] = {}
+_slot_timeouts: dict[str, int] = {}
+_local = threading.local()
 
 # Prioridades do plano (seção 28): P0 auth/interativo ... P5 render/manutenção.
 TASK_KINDS = ("chat", "documents", "media", "render", "indexing")
@@ -150,6 +155,11 @@ def measure(data_dir: Path) -> dict:
     adapt = adaptive_limits(cpu, free_ratio, gpu)
     with _lock:
         in_use = dict(_in_use)
+        waiting = dict(_waiting)
+        in_use_by_caller = dict(_in_use_by_caller)
+        waiting_by_caller = dict(_waiting_by_caller)
+        slot_timeouts = dict(_slot_timeouts)
+    disk_total = disk_info["total_bytes"]
     return {
         "cpu_logical": cpu,
         "ram_total_bytes": total_ram,
@@ -161,6 +171,15 @@ def measure(data_dir: Path) -> dict:
         "uptime_seconds": round(time.time() - _START),
         "queues": queues,
         "in_use": in_use,
+        # Fila real do governor: quem espera slot agora, por tipo e por
+        # chamador (builder/música/office/...). Timeout não vira trava:
+        # o trabalho segue e o timeout fica contabilizado aqui.
+        "waiting": waiting,
+        "in_use_by_caller": in_use_by_caller,
+        "waiting_by_caller": waiting_by_caller,
+        "slot_timeouts": slot_timeouts,
+        "disk_free_ratio": round(
+            disk_info["free_bytes"] / disk_total, 4) if disk_total else None,
         "pressure": adapt["pressure"],
         "concurrency_limits": adapt["limits"],
         "concurrency_base": adapt["base_limits"],
@@ -171,27 +190,115 @@ def measure(data_dir: Path) -> dict:
     }
 
 
-@contextmanager
-def slot(kind: str, data_dir: Path, timeout: float = 30.0):
-    """Ocupa um slot do tipo de tarefa respeitando o teto adaptativo atual."""
+def _effective_limit(kind: str, data_dir: Path,
+                     ceiling: int | None) -> int:
+    limit = measure(data_dir)["concurrency_limits"][kind]
+    if ceiling is not None:
+        limit = min(limit, max(1, int(ceiling)))
+    return max(1, limit)
+
+
+def _acquire(kind: str, limit: int, timeout: float, caller: str) -> bool:
+    """Espera um slot até ``timeout``. False = seguiu sem slot (sem trava
+    global: quem chama decide; os chamadores atuais executam mesmo assim
+    e o timeout fica registrado em ``measure()['slot_timeouts']``)."""
+    deadline = time.monotonic() + max(0.0, timeout)
+    label = caller or kind
+    with _condition:
+        if _in_use.get(kind, 0) >= limit:
+            _waiting[kind] = _waiting.get(kind, 0) + 1
+            _waiting_by_caller[label] = _waiting_by_caller.get(label, 0) + 1
+            try:
+                while _in_use.get(kind, 0) >= limit:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        _slot_timeouts[label] = \
+                            _slot_timeouts.get(label, 0) + 1
+                        return False
+                    _condition.wait(timeout=min(remaining, 1.0))
+            finally:
+                _waiting[kind] = max(0, _waiting.get(kind, 1) - 1)
+                _waiting_by_caller[label] = max(
+                    0, _waiting_by_caller.get(label, 1) - 1)
+        _in_use[kind] = _in_use.get(kind, 0) + 1
+        _in_use_by_caller[label] = _in_use_by_caller.get(label, 0) + 1
+        return True
+
+
+def _release(kind: str, caller: str) -> None:
+    label = caller or kind
+    with _condition:
+        _in_use[kind] = max(0, _in_use.get(kind, 1) - 1)
+        _in_use_by_caller[label] = max(
+            0, _in_use_by_caller.get(label, 1) - 1)
+        _condition.notify_all()
+
+
+def acquire_slot(kind: str, data_dir: Path, timeout: float = 30.0, *,
+                 caller: str = "", ceiling: int | None = None) -> bool:
+    """Forma manual de ``slot`` (ex.: gerador async de streaming)."""
     if kind not in TASK_KINDS:
         kind = "documents"
-    limit = measure(data_dir)["concurrency_limits"][kind]
-    with _lock:
-        sem = _semaphores.get(kind)
-        if sem is None or (_semaphore_limits.get(kind) != limit
-                           and _in_use.get(kind, 0) == 0):
-            sem = threading.BoundedSemaphore(limit)
-            _semaphores[kind] = sem
-            _semaphore_limits[kind] = limit
-    acquired = sem.acquire(timeout=timeout)
+    return _acquire(kind, _effective_limit(kind, data_dir, ceiling),
+                    timeout, caller)
+
+
+def release_slot(kind: str, caller: str = "") -> None:
+    if kind not in TASK_KINDS:
+        kind = "documents"
+    _release(kind, caller)
+
+
+@contextmanager
+def slot(kind: str, data_dir: Path, timeout: float = 30.0, *,
+         caller: str = "", ceiling: int | None = None):
+    """Ocupa um slot do tipo de tarefa respeitando o teto adaptativo atual.
+
+    ``ceiling`` preserva um teto próprio já existente do chamador (ex.:
+    Builder 6, vídeo 3): o limite efetivo é o menor entre o adaptativo
+    medido e esse teto — sob pressão de RAM a fila aperta, sem nunca
+    virar trava global (timeout devolve False e o trabalho segue).
+    Cotas por usuário/plano são outra camada e ficam intactas.
+    """
+    if kind not in TASK_KINDS:
+        kind = "documents"
+    held = getattr(_local, "held", None)
+    if held is None:
+        held = _local.held = {}
+    if held.get(kind, 0) > 0:
+        # Reentrante: a mesma thread ja ocupa este tipo (ex.: router de
+        # video segura media e o servico pede media) — nao espera a si.
+        held[kind] += 1
+        try:
+            yield True
+        finally:
+            held[kind] -= 1
+        return
+    limit = _effective_limit(kind, data_dir, ceiling)
+    acquired = _acquire(kind, limit, timeout, caller)
     if acquired:
-        with _lock:
-            _in_use[kind] = _in_use.get(kind, 0) + 1
+        held[kind] = 1
     try:
         yield acquired
     finally:
         if acquired:
-            with _lock:
-                _in_use[kind] = max(0, _in_use.get(kind, 1) - 1)
-            sem.release()
+            held[kind] = 0
+            _release(kind, caller)
+
+
+@asynccontextmanager
+async def async_slot(kind: str, data_dir: Path, timeout: float = 30.0, *,
+                     caller: str = "", ceiling: int | None = None):
+    """Versão async de ``slot``: a espera roda em thread, sem bloquear o
+    event loop (chat/automações/design). Mesma semântica sem trava."""
+    if kind not in TASK_KINDS:
+        kind = "documents"
+    limit = await asyncio.to_thread(
+        _effective_limit, kind, data_dir, ceiling)
+    acquired = await asyncio.to_thread(
+        _acquire, kind, limit, timeout, caller)
+    try:
+        yield acquired
+    finally:
+        if acquired:
+            _release(kind, caller)

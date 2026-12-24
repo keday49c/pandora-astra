@@ -148,8 +148,9 @@ def test_planos_sem_preco_e_billing_desabilitado(owner):
     # Preços aprovados pelo David em 2026-12-23 13:27 -03; Free = R$0.
     assert [p["price_brl_cents"] for p in data["plans"]] == [
         0, 1990, 4990, 9990, 19990, 49990]
-    # Quem não pagou está no Free, e só o Free é o plano atual.
-    assert [p["id"] for p in data["plans"] if p["is_current"]] == ["free"]
+    # OWNER tem entitlement Business sem cobrança (2026-12-24); usuário
+    # comum que não pagou continua Free (test_owner_google).
+    assert [p["id"] for p in data["plans"] if p["is_current"]] == ["business"]
     assert data["billing"]["prices_active"] is True
     checkout = owner.post("/api/v1/billing/checkout",
                           json={"plan_id": "creator", "provider": "mercadopago"})
@@ -215,7 +216,9 @@ def test_chat_streaming_ledger_e_cota(tmp_path, monkeypatch):
 
 
 def test_limite_de_projetos_do_plano(owner):
-    # Cadastro novo = Free: 1 projeto só, para teste.
+    # Usuário comum Free: 1 projeto só (OWNER tem Business, 2026-12-24).
+    owner.post("/api/v1/auth/logout")
+    register(owner, email="comum@exemplo.com", name="Comum")
     assert owner.post("/api/v1/projects",
                       json={"name": "P0"}).status_code == 201
     resp = owner.post("/api/v1/projects", json={"name": "Segundo"})

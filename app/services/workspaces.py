@@ -21,6 +21,8 @@ Tabelas/colunas ADITIVAS criadas aqui (``CREATE TABLE IF NOT EXISTS`` +
 """
 from __future__ import annotations
 
+from .quotas import effective_plan_id
+
 from .. import db
 from ..security import now_iso
 
@@ -83,7 +85,7 @@ class WorkspaceError(Exception):
 def workspace_limit(user) -> int:
     if user["role"] == "OWNER":
         return OWNER_WORKSPACE_LIMIT
-    return PLAN_WORKSPACE_LIMITS.get(user["plan_id"], 1)
+    return PLAN_WORKSPACE_LIMITS.get(effective_plan_id(user), 1)
 
 
 def _row_dict(row, active_id: int | None, role: str) -> dict:
@@ -216,7 +218,7 @@ def list_workspaces(user, include_archived: bool = False) -> dict:
         "quota": {
             "used": int(owned_total), "limit": limit,
             "remaining": max(0, limit - int(owned_total)),
-            "plan_id": user["plan_id"],
+            "plan_id": effective_plan_id(user),
             "note": "A cota conta workspaces próprios, inclusive arquivados.",
         },
     }

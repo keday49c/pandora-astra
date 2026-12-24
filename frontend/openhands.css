@@ -1,0 +1,114 @@
+/* OpenHands (Frente C) — visual Astra hi-tech do painel de programação.
+   Usa os tokens do styles.css (claro/escuro) + gradiente violeta/ciano. */
+
+.nav-item-openhands .nav-icon-openhands{
+  color:var(--cyan);font-size:18px;text-shadow:0 0 12px rgba(50,213,255,.65)}
+.nav-item-openhands.active{
+  background:linear-gradient(120deg,rgba(131,102,255,.28),rgba(50,213,255,.18));
+  box-shadow:inset 0 0 0 1px rgba(50,213,255,.35)}
+.service-openhands{
+  border-color:rgba(50,213,255,.45);
+  background:linear-gradient(135deg,rgba(131,102,255,.16),rgba(50,213,255,.08)),var(--panel)}
+
+.oh-shell{display:grid;gap:16px}
+.oh-hero{
+  position:relative;overflow:hidden;border-radius:20px;padding:24px;
+  border:1px solid rgba(50,213,255,.35);color:var(--text);
+  background:
+    radial-gradient(640px 300px at 85% -20%,rgba(50,213,255,.28),transparent 60%),
+    radial-gradient(560px 320px at 0% 120%,rgba(131,102,255,.34),transparent 60%),
+    linear-gradient(135deg,var(--panel-2),var(--panel));
+  box-shadow:0 18px 50px rgba(0,0,0,.28)}
+.oh-hero::after{content:"";position:absolute;inset:0;pointer-events:none;
+  background:repeating-linear-gradient(0deg,transparent 0 3px,rgba(50,213,255,.025) 3px 4px)}
+.oh-hero-text{position:relative;z-index:1;max-width:760px}
+.oh-badge{display:inline-block;font-family:var(--font-mono);font-size:12px;
+  letter-spacing:2px;color:var(--cyan);border:1px solid rgba(50,213,255,.5);
+  border-radius:999px;padding:4px 12px;margin-bottom:10px;
+  background:rgba(50,213,255,.08)}
+.oh-hero h1{font-size:clamp(26px,4vw,38px);margin:0 0 8px;
+  background:linear-gradient(90deg,var(--aurora),var(--cyan));
+  -webkit-background-clip:text;background-clip:text;color:transparent}
+.oh-hero p{color:var(--muted);margin:0 0 14px;line-height:1.6}
+.oh-steps{display:flex;flex-wrap:wrap;gap:8px;list-style:none;margin:0;padding:0;
+  counter-reset:oh-step}
+.oh-steps li{counter-increment:oh-step;font-size:13px;color:var(--text);
+  border:1px solid var(--border);border-radius:999px;padding:6px 12px;
+  background:var(--panel)}
+.oh-steps li::before{content:counter(oh-step) " ";color:var(--cyan);font-weight:800}
+.oh-hero-meta{position:relative;z-index:1;display:flex;flex-wrap:wrap;gap:8px;
+  margin-top:16px}
+.oh-chip{font-family:var(--font-mono);font-size:12px;color:var(--muted);
+  border:1px solid var(--border);border-radius:999px;padding:6px 11px;
+  background:var(--bg-2)}
+.oh-chip-quota{color:var(--success);border-color:rgba(50,214,160,.45)}
+
+.oh-layout{display:grid;grid-template-columns:270px minmax(0,1fr) 360px;
+  gap:16px;align-items:start}
+.oh-panel{background:var(--panel);border:1px solid var(--border);
+  border-radius:16px;padding:16px}
+.oh-panel h2{font-size:18px}.oh-panel h3{font-size:16px}
+.oh-side{display:grid;gap:16px;min-width:0}
+
+.oh-new{display:grid;gap:10px;margin-bottom:14px}
+.oh-new .field{display:grid;gap:5px;font-size:13px;color:var(--muted)}
+.oh-new input,.oh-new select{background:var(--bg-2);border:1px solid var(--border);
+  border-radius:10px;padding:10px 11px;width:100%}
+.oh-session-list{display:grid;gap:8px}
+.oh-session{display:grid;gap:2px;text-align:left;width:100%;color:var(--text);
+  background:var(--bg-2);border:1px solid var(--border);border-radius:12px;
+  padding:11px 12px}
+.oh-session:hover{border-color:var(--violet)}
+.oh-session.active{border-color:var(--cyan);
+  background:linear-gradient(120deg,rgba(131,102,255,.18),rgba(50,213,255,.10))}
+
+.oh-chat{display:flex;flex-direction:column;gap:12px;min-height:560px}
+.oh-chat-head{display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap;
+  border-bottom:1px solid var(--border);padding-bottom:12px}
+.oh-messages{flex:1;overflow-y:auto;display:grid;gap:12px;align-content:start;
+  max-height:62dvh;padding:2px}
+.oh-composer{background:var(--bg-2);border:1px solid rgba(50,213,255,.35);
+  border-radius:14px;padding:12px}
+.oh-composer textarea{width:100%;background:transparent;border:none;resize:vertical;
+  min-height:64px;font-size:15px;outline:none;color:var(--text)}
+
+.oh-tree{list-style:none;margin:0;padding:0 0 0 calc(var(--oh-depth,0)*14px)}
+.oh-folder{font-family:var(--font-mono);font-size:13px;color:var(--aurora);
+  display:block;padding:4px 6px}
+.oh-file{display:flex;gap:8px;align-items:center;width:100%;text-align:left;
+  background:transparent;border:none;color:var(--muted);border-radius:8px;
+  padding:7px 8px;font-family:var(--font-mono);font-size:13px}
+.oh-file:hover{background:var(--panel-2);color:var(--text)}
+.oh-file.active{background:var(--panel-2);color:var(--text);font-weight:600}
+.oh-file-name{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.oh-editor-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+  margin:12px 0 8px}
+.oh-editor-text{width:100%;min-height:300px;background:var(--bg-2);
+  border:1px solid var(--border);border-radius:12px;padding:12px;
+  font-family:var(--font-mono);font-size:13px;line-height:1.55;
+  white-space:pre;overflow:auto;color:var(--text)}
+.oh-preview{width:100%;height:340px;border:1px solid var(--border);
+  border-radius:12px;background:#fff;margin-top:10px}
+
+.oh-terminal{background:#05070d;color:#9ff3ff;border:1px solid rgba(50,213,255,.35);
+  border-radius:12px;padding:12px;font-family:var(--font-mono);font-size:12.5px;
+  line-height:1.55;max-height:280px;overflow:auto;white-space:pre-wrap;
+  word-break:break-word}
+.oh-terminal-form{display:flex;gap:8px;align-items:center;margin-top:10px;
+  font-family:var(--font-mono);color:var(--cyan)}
+.oh-terminal-form input{flex:1;min-width:0;background:var(--bg-2);
+  border:1px solid var(--border);border-radius:9px;padding:9px 11px;
+  font-family:var(--font-mono);font-size:13px;color:var(--text)}
+
+@media (max-width:1200px){
+  .oh-layout{grid-template-columns:240px minmax(0,1fr)}
+  .oh-side{grid-column:1/-1;grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
+}
+@media (max-width:860px){
+  .oh-layout{grid-template-columns:1fr}
+  .oh-chat{min-height:0}
+  .oh-messages{max-height:52dvh}
+  .oh-hero{padding:18px}
+  .oh-preview{height:300px}
+  .bottom-nav button{font-size:10.5px;padding:6px 2px}
+}

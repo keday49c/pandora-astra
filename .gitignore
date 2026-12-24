@@ -9,3 +9,6 @@ __pycache__/
 *.db
 *.db-journal
 *.log
+dist/
+.venv-build/
+infrastructure/windows/pandora-astra.ico

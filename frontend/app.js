@@ -91,6 +91,7 @@ const state = {
     ? localStorage.getItem("pandora-chat-mode") : "balanced",
   models: null, attachments: [], unsentAttachments: [],
   convQuery: "", convShowArchived: false,
+  chatSending: false, chatAbort: null, msgText: new Map(),
 };
 
 function modeLabel(id) {
@@ -239,7 +240,7 @@ $("#theme-toggle").addEventListener("click", async () => {
 });
 
 /* ---------- Autenticação: login, cadastro e recuperação são telas separadas ---------- */
-const AUTH_VIEWS = ["#login-view", "#register-view", "#reset-view", "#recovery-view"];
+const AUTH_VIEWS = ["#login-view", "#register-view", "#reset-view", "#recovery-view", "#guest-view"];
 function showOnly(viewSel) {
   for (const sel of AUTH_VIEWS) { const el = $(sel); if (el) el.hidden = sel !== viewSel; }
   const legal = $("#legal-view"); if (legal) legal.hidden = true;
@@ -253,6 +254,22 @@ function bindShowPassword(checkboxSel, inputSels) {
 }
 bindShowPassword("#login-show-password", ["#login-password"]);
 bindShowPassword("#register-show-password", ["#register-password", "#register-password-confirm"]);
+const GOOGLE_LOGIN_MSG = {
+  indisponivel: "Login com Google ainda não foi ativado pelo administrador. Entre com e-mail e senha por enquanto.",
+  cancelado: "Login com Google cancelado.",
+  falha: "Não foi possível concluir o login com Google. Tente de novo ou entre com e-mail e senha.",
+  "nao-verificado": "O Google não confirmou um e-mail verificado para esta conta.",
+  "estado-invalido": "A tentativa de login com Google expirou. Tente de novo.",
+  bloqueado: "Conta bloqueada. Fale com o suporte: usaesuporte@gmail.com.",
+  mfa: "Esta conta tem MFA ativo: entre com e-mail, senha e o código do autenticador.",
+};
+(() => {
+  const g = new URLSearchParams(location.search).get("google");
+  if (g && GOOGLE_LOGIN_MSG[g]) {
+    const errEl = $("#login-error");
+    if (errEl) { errEl.textContent = GOOGLE_LOGIN_MSG[g]; errEl.hidden = false; }
+  }
+})();
 
 let loginSubmitting = false;
 $("#login-form").addEventListener("submit", async (ev) => {
@@ -306,7 +323,7 @@ $("#register-form").addEventListener("submit", async (ev) => {
   try {
     await api("/api/v1/auth/register", {
       method: "POST",
-      body: JSON.stringify({ name: $("#register-name").value.trim(), email: $("#register-email").value.trim(), password, accept_terms: true }),
+      body: JSON.stringify({ name: $("#register-name").value.trim(), email: $("#register-email").value.trim(), password, accept_terms: true, marketing_opt_in: !!$("#register-marketing-optin")?.checked, marketing_interest: $("#register-marketing-interest")?.value || "geral" }),
     });
     okEl.textContent = "Conta criada. Entrando…"; okEl.hidden = false;
     history.replaceState(null, "", "/");
@@ -328,7 +345,7 @@ $("#register-form").addEventListener("submit", async (ev) => {
 $("#user-chip")?.addEventListener("click", () => navigate("profile"));
 $("#btn-logout").addEventListener("click", async () => {
   await api("/api/v1/auth/logout", { method: "POST" }).catch(() => {});
-  location.href = "/entrar";
+  location.href = "/";
 });
 
 /* ---------- Navegação ---------- */
@@ -342,19 +359,21 @@ function navigate(view, params = {}) {
   state.view = view;
   Object.assign(state, params);
   $("#content").classList.toggle("content-chat", view === "chat");
-  if (["home", "code", "conversations", "projects", "artifacts",
-    "tasks", "usage", "plans", "studios", "notifications"].includes(view)) showSkeleton();
+  if (["home", "code", "openhands", "conversations", "projects", "artifacts",
+    "tasks", "usage", "plans", "studios", "marketplace", "notifications"].includes(view)) showSkeleton();
   document.querySelectorAll(".nav-item").forEach((b) =>
     b.classList.toggle("active", b.dataset.view === view));
   document.querySelectorAll(".bottom-nav button[data-view]").forEach((b) =>
     b.classList.toggle("active", b.dataset.view === view));
   $("#sidebar").classList.remove("open");
   const renderers = {
-    home: renderHome, code: renderCode, conversations: renderConversations, chat: renderChat,
+    home: renderHome, code: renderCode,
+    openhands: () => window.renderOpenHands(),
+    conversations: renderConversations, chat: renderChat,
     projects: renderProjects, project: renderProject, tasks: renderTasks,
     artifacts: renderArtifacts, artifact: renderArtifact,
     usage: renderUsage, plans: renderPlans, settings: renderSettings, admin: renderAdmin, profile: renderProfile,
-    studios: renderStudios, notifications: renderNotifications,
+    studios: renderStudios, marketplace: renderMarketplace, notifications: renderNotifications,
   };
   return (renderers[view] || renderHome)().catch((err) => {
     toast(err.message);
@@ -696,6 +715,15 @@ async function renderHome() {
           </span>
           <span class="service-cta">Programar →</span>
         </button>
+        <button class="service-card service-openhands" type="button" data-openhands>
+          <span class="service-icon" aria-hidden="true">⬢</span>
+          <span class="service-text">
+            <strong>OpenHands</strong>
+            <span>Sessões de programação com chat próprio: descreva, gere os arquivos, edite, veja o preview, baixe o ZIP e gere o executável (.exe/.apk).</span>
+            <span class="service-steps">Sessão → Chat → Arquivos → Preview → ZIP → Executável</span>
+          </span>
+          <span class="service-cta">Abrir OpenHands →</span>
+        </button>
         <div class="services-grid">
           <button class="service-card" type="button" data-service="site">
             <span class="service-icon" aria-hidden="true">◈</span>
@@ -821,6 +849,8 @@ async function renderHome() {
       if (id === "code") { navigate("code"); return; }
       startService(id).catch((e) => toast(e.message));
     }));
+  document.querySelector("[data-openhands]")?.addEventListener("click", () =>
+    navigate("openhands"));
   document.querySelectorAll("[data-studio]").forEach((b) =>
     b.addEventListener("click", () =>
       navigate("studios", { studioSection: b.dataset.studio })));
@@ -1062,17 +1092,24 @@ async function renderChat() {
       <div class="chat-composer">
         <div class="attachments" id="attachments" aria-label="Anexos da conversa"></div>
         <div id="attachments-note" class="muted small"></div>
-        <textarea id="chat-input" placeholder="Escreva sua mensagem..." rows="2"></textarea>
+        <textarea id="chat-input" placeholder="Escreva sua mensagem..." rows="2"
+          maxlength="32000" aria-label="Sua mensagem"></textarea>
         <div class="composer-bar">
           <label class="btn btn-sm" style="cursor:pointer"
-            title="Texto (txt, md, json, csv, log) entra no contexto; imagem, áudio e PDF ficam guardados na conversa">📎 Anexar
+            title="Texto (txt, md, json, csv, log) entra no contexto; imagem, áudio e PDF ficam guardados na conversa. Também dá para arrastar o arquivo para cá ou colar (Ctrl+V).">📎 Anexar
             <input id="attach-input" type="file" multiple hidden
               accept=".txt,.md,.json,.csv,.log,.png,.jpg,.jpeg,.gif,.webp,.mp3,.wav,.ogg,.m4a,.pdf">
           </label>
+          <button id="chat-dictate" class="btn btn-sm" type="button"
+            aria-pressed="false" title="Ditar por voz (reconhecimento do navegador)">🎙 Ditar</button>
           ${modeSelectHtml("chat-mode")}
           <span id="models-hint">${modelsHintHtml()}</span>
+          <span class="chat-usage" id="chat-usage" title="Mensagens de IA usadas hoje / cota do seu plano"></span>
+          <span class="chat-char-count" id="chat-char-count" aria-hidden="true"></span>
           <span class="muted small hide-mobile">Enter envia · Shift+Enter quebra linha</span>
           <span class="spacer"></span>
+          <button id="chat-stop" class="btn btn-sm" type="button" hidden
+            aria-label="Parar a geração da resposta">■ Parar</button>
           <button id="chat-send" class="btn btn-primary" type="button">Enviar</button>
         </div>
       </div>
@@ -1106,8 +1143,100 @@ async function renderChat() {
     e.target.value = "";
     for (const file of files) await uploadAttachment(file);
   });
+  // Anexar arrastando para a conversa ou colando (Ctrl+V) no campo.
+  const wrap = $(".chat-wrap");
+  wrap.addEventListener("dragover", (e) => {
+    if (e.dataTransfer?.types?.includes("Files")) {
+      e.preventDefault(); wrap.classList.add("drag-over");
+    }
+  });
+  wrap.addEventListener("dragleave", () => wrap.classList.remove("drag-over"));
+  wrap.addEventListener("drop", async (e) => {
+    e.preventDefault(); wrap.classList.remove("drag-over");
+    for (const file of [...(e.dataTransfer?.files || [])]) {
+      await uploadAttachment(file);
+    }
+  });
+  $("#chat-input").addEventListener("paste", async (e) => {
+    const files = [...(e.clipboardData?.files || [])];
+    if (!files.length) return;
+    e.preventDefault();
+    for (const file of files) await uploadAttachment(file);
+  });
+  $("#chat-input").addEventListener("input", (e) => {
+    const n = e.target.value.length;
+    const counter = $("#chat-char-count");
+    if (counter) counter.textContent = n ? `${fmtNum(n)}/32.000` : "";
+  });
+  $("#chat-stop").addEventListener("click", () => state.chatAbort?.abort());
+  bindDictation();
+  paintLastAssistant();
+  loadChatUsage();
   loadAttachments();
   $("#chat-input").focus();
+}
+
+/* Contador discreto de uso: mensagens de IA de hoje / cota do plano,
+   direto do ledger (GET /usage). Silencioso se a rota falhar. */
+async function loadChatUsage() {
+  const el = $("#chat-usage");
+  if (!el) return;
+  try {
+    const u = await api(`${API}/usage`);
+    if (u.ai_daily_limit != null) {
+      el.textContent = `${fmtNum(u.ai_messages_today ?? 0)}/${fmtNum(u.ai_daily_limit)} hoje`;
+    }
+  } catch { /* contador é discreto: sem ruído se falhar */ }
+}
+
+/* Ditado por voz via Web Speech API do navegador (pt-BR). Sem suporte
+   ou sem permissão, aviso honesto — nunca finge que está ouvindo. */
+function bindDictation() {
+  const btn = $("#chat-dictate");
+  const input = $("#chat-input");
+  if (!btn || !input) return;
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) {
+    btn.title = "Ditado não suportado neste navegador";
+    btn.addEventListener("click", () =>
+      toast("Ditado por voz não é suportado neste navegador. Use o teclado ou anexe um áudio."));
+    return;
+  }
+  let recognition = null;
+  btn.addEventListener("click", () => {
+    if (recognition) { recognition.stop(); return; }
+    const base = input.value ? input.value.replace(/\s*$/, " ") : "";
+    recognition = new SR();
+    recognition.lang = "pt-BR";
+    recognition.interimResults = true;
+    recognition.continuous = true;
+    recognition.onresult = (e) => {
+      let heard = "";
+      for (const result of e.results) heard += result[0].transcript;
+      input.value = base + heard;
+      input.dispatchEvent(new Event("input"));
+    };
+    recognition.onerror = (e) => {
+      toast(e.error === "not-allowed"
+        ? "Microfone bloqueado: permita o acesso ao microfone para ditar."
+        : "Ditado interrompido (" + e.error + "). Tente de novo.");
+    };
+    recognition.onend = () => {
+      recognition = null;
+      btn.setAttribute("aria-pressed", "false");
+      btn.textContent = "🎙 Ditar";
+      input.focus();
+    };
+    try {
+      recognition.start();
+      btn.setAttribute("aria-pressed", "true");
+      btn.textContent = "■ Parar ditado";
+      toast("Ouvindo… fale e toque em Parar ditado ao terminar.");
+    } catch {
+      recognition = null;
+      toast("Não foi possível iniciar o ditado neste navegador.");
+    }
+  });
 }
 
 /* ---------- Anexos da conversa ---------- */
@@ -1182,11 +1311,54 @@ function formatMsgContent(text) {
   for (let i = 0; i < parts.length; i += 3) {
     html += formatMsgText(parts[i] || "");
     if (parts[i + 2] !== undefined) {
-      html += `<pre class="msg-code"><code>${esc(parts[i + 2].replace(/\n$/, ""))}</code></pre>`;
+      const lang = (parts[i + 1] || "").toLowerCase();
+      const codeHtml = `<pre class="msg-code"><code>${esc(parts[i + 2].replace(/\n$/, ""))}</code></pre>`;
+      /* Sandbox interno: bloco Python ganha botão Executar (isolado no
+         servidor, cota do plano). Outras linguagens: sem botão, sem
+         fingir execução. */
+      html += ["python", "py", "python3"].includes(lang)
+        ? `<div class="sandbox-code">${codeHtml}<div class="sandbox-bar"><button class="btn btn-sm sandbox-run" type="button">▶ Executar no sandbox</button><span class="muted small">isolado · sem rede · cota do plano</span></div><pre class="sandbox-out" hidden></pre></div>`
+        : codeHtml;
     }
   }
   return html;
 }
+/* Sandbox interno: executa o bloco Python no servidor isolado e mostra
+   a saída capturada logo abaixo do código. */
+document.addEventListener("click", async (ev) => {
+  const btn = ev.target.closest?.(".sandbox-run");
+  if (!btn || btn.disabled) return;
+  const wrap = btn.closest(".sandbox-code");
+  const code = wrap?.querySelector(".msg-code code")?.textContent || "";
+  const out = wrap?.querySelector(".sandbox-out");
+  if (!code.trim() || !out) return;
+  btn.disabled = true;
+  btn.textContent = "Executando…";
+  out.hidden = false;
+  out.textContent = "Executando no sandbox isolado…";
+  try {
+    const data = await api(`${API}/sandbox/run`, {
+      method: "POST",
+      signal: AbortSignal.timeout(75000),
+      body: JSON.stringify({ code, language: "python" }),
+    });
+    const parts = [];
+    if (data.stdout) parts.push(data.stdout.replace(/\n$/, ""));
+    if (data.stderr) parts.push(data.stderr.replace(/\n$/, ""));
+    if (data.stdout_truncated || data.stderr_truncated) {
+      parts.push("[saída truncada pelo limite do sandbox]");
+    }
+    parts.push(`— ${data.message || data.status} (${data.duration_ms} ms · cota ${data.quota?.used_today}/${data.quota?.daily_limit} hoje)`);
+    out.textContent = parts.join("\n");
+  } catch (err) {
+    out.textContent = err.status === 401
+      ? "Entre na sua conta para executar código no sandbox."
+      : "Não foi possível executar: " + err.message;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "▶ Executar no sandbox";
+  }
+});
 function formatMsgText(text) {
   const lines = text.split("\n");
   let html = "", buf = [];
@@ -1221,7 +1393,47 @@ function formatMsgText(text) {
   flush();
   return html;
 }
-function msgHtml(m) {
+/* Botões básicos de cada mensagem (David 2026-12-24): na resposta da
+   IA gostei/não gostei, ouvir (TTS com cota), compartilhar, copiar e
+   regenerar; na mensagem do usuário editar e copiar. Ícones SVG
+   inline (currentColor) — funcionam no claro e no escuro. */
+const MSG_ICONS = {
+  like: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 10v12H4a1 1 0 0 1-1-1V11a1 1 0 0 1 1-1h3zm0 0 4.2-7.2c1.6 0 2.8 1.3 2.6 2.9L13 10h6.6a2 2 0 0 1 2 2.4l-1.2 7A2 2 0 0 1 18.4 21H7"/></svg>',
+  dislike: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 14V2h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1h-3zm0 0-4.2 7.2c-1.6 0-2.8-1.3-2.6-2.9L11 14H4.4a2 2 0 0 1-2-2.4l1.2-7A2 2 0 0 1 5.6 3H17"/></svg>',
+  listen: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.4 5.6a9 9 0 0 1 0 12.8"/></svg>',
+  share: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"/></svg>',
+  copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+  regenerate: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></svg>',
+  edit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5z"/></svg>',
+};
+function msgActionBtn(action, label, pressed) {
+  return `<button type="button" class="msg-action-btn" data-msg-action="${action}"
+    aria-label="${label}" title="${label}"${pressed !== undefined
+      ? ` aria-pressed="${pressed ? "true" : "false"}"` : ""}>${MSG_ICONS[action]}</button>`;
+}
+function msgActionsHtml(m, guest) {
+  if (m.role === "assistant") {
+    if (guest || !m.id) {
+      // Visitante/sem id salvo: copiar e compartilhar funcionam;
+      // gostei/ouvir/regenerar exigem conta e mensagem persistida.
+      return `<div class="msg-actions" role="group" aria-label="Ações da resposta">
+        ${msgActionBtn("share", "Compartilhar resposta")}
+        ${msgActionBtn("copy", "Copiar resposta")}</div>`;
+    }
+    return `<div class="msg-actions" role="group" aria-label="Ações da resposta">
+      ${msgActionBtn("like", "Gostei desta resposta", m.feedback === "like")}
+      ${msgActionBtn("dislike", "Não gostei desta resposta", m.feedback === "dislike")}
+      ${msgActionBtn("listen", "Ouvir resposta", false)}
+      ${msgActionBtn("share", "Compartilhar resposta")}
+      ${msgActionBtn("copy", "Copiar resposta")}
+      ${msgActionBtn("regenerate", "Regenerar resposta")}</div>`;
+  }
+  return `<div class="msg-actions" role="group" aria-label="Ações da mensagem">
+    ${!guest && m.id ? msgActionBtn("edit", "Editar e reenviar") : ""}
+    ${msgActionBtn("copy", "Copiar mensagem")}</div>`;
+}
+let msgKeySeq = 0;
+function msgHtml(m, opts = {}) {
   const meta = [];
   if (m.mode) meta.push("modo " + modeLabel(m.mode));
   const model = m.model || m.model_id || m.deployment;
@@ -1229,14 +1441,25 @@ function msgHtml(m) {
   const tokens = firstNum(m, ["total_tokens", "tokens_total"]) ??
     (m.usage ? firstNum(m.usage, ["total_tokens", "tokens_total"]) : null);
   if (tokens !== null) meta.push(fmtNum(tokens) + " tokens");
+  if (m.edited_at) meta.push("editada");
   const atts = listFrom(m, ["attachments"]);
-  return `<div class="msg ${esc(m.role)}">
+  const key = opts.key || (m.id ? `m${m.id}` : `t${++msgKeySeq}`);
+  state.msgText.set(key, String(m.content ?? ""));
+  return `<div class="msg ${esc(m.role)}" data-msg-key="${esc(key)}"
+      data-role="${esc(m.role)}"${m.id ? ` data-msg-id="${m.id}"` : ""}>
     <div class="msg-role">${m.role === "user" ? "Você" : "Pandora Astra"}</div>
     <div class="msg-body">${formatMsgContent(m.content)}</div>
     ${atts.length ? `<div class="msg-attachments">${atts.map((a) =>
       "📎 " + esc(attachmentName(a))).join("<br>")}</div>` : ""}
     ${meta.length ? `<div class="msg-meta">${esc(meta.join(" · "))}</div>` : ""}
+    ${msgActionsHtml(m, opts.guest)}
   </div>`;
+}
+/* Regenerar só aparece na última resposta da IA (regra do backend). */
+function paintLastAssistant() {
+  const all = document.querySelectorAll("#messages .msg.assistant");
+  all.forEach((el) => el.classList.remove("is-last-assistant"));
+  all[all.length - 1]?.classList.add("is-last-assistant");
 }
 function scrollMessages(force = true) {
   const el = $("#messages");
@@ -1258,38 +1481,38 @@ function paintChatBadges(mode, model) {
   }
 }
 
-async function sendChatMessage(text) {
+/* Streaming compartilhado: enviar, regenerar e editar usam o mesmo
+   caminho (bolha imediata, botão Parar com AbortController, ids reais
+   no fim para os botões da resposta funcionarem sem recarregar). */
+async function streamAssistant(url, body, opts = {}) {
   const box = $("#messages");
-  if (!box || state.chatSending) return;
+  if (!box || state.chatSending) return false;
   state.chatSending = true;
-  const sentAttachments = state.unsentAttachments;
-  state.unsentAttachments = [];
   box.querySelector(".empty")?.remove();
-  box.insertAdjacentHTML("beforeend", msgHtml({
-    role: "user", content: text, mode: state.chatMode,
-    attachments: sentAttachments,
-  }));
-  scrollMessages();
   const sendBtn = $("#chat-send");
+  const stopBtn = $("#chat-stop");
   if (sendBtn) sendBtn.disabled = true;
+  if (stopBtn) stopBtn.hidden = false;
   // Feedback imediato: bolha "Pensando…" antes do fetch, para a 1ª
   // mensagem nunca parecer morta enquanto o modelo raciocina (TTFT).
   const bubble = document.createElement("div");
   bubble.className = "msg assistant";
+  bubble.dataset.role = "assistant";
   bubble.innerHTML = `<div class="msg-role">Pandora Astra</div><div class="msg-body stream-text" aria-live="polite">Pensando…</div><div class="msg-meta"></div>`;
   box.appendChild(bubble);
   scrollMessages();
   const textEl = bubble.querySelector(".stream-text");
   const metaEl = bubble.querySelector(".msg-meta");
-  let gotDelta = false;
+  const controller = new AbortController();
+  state.chatAbort = controller;
+  let gotDelta = false, answer = "", completed = null, failed = null;
   try {
-    // Rota real existente de envio (streaming SSE); o modo vai no corpo.
-    // Os anexos já estão ligados à conversa pelo POST de anexos.
-    const resp = await fetch(`${API}/chat/conversations/${state.conversationId}/stream`, {
+    const resp = await fetch(url, {
       headers: { "Content-Type": "application/json", "X-Requested-With": "PandoraAstra" },
       method: "POST",
       credentials: "same-origin",
-      body: JSON.stringify({ content: text, mode: state.chatMode }),
+      signal: controller.signal,
+      body: JSON.stringify(body),
     });
     if (!resp.ok) {
       let message = `Erro HTTP ${resp.status}`;
@@ -1300,7 +1523,8 @@ async function sendChatMessage(text) {
       } catch { /* ok */ }
       bubble.remove();
       toast(message);
-      return;
+      if (opts.onHttpError) opts.onHttpError(message);
+      return false;
     }
     const reader = resp.body.getReader();
     const decoder = new TextDecoder();
@@ -1316,6 +1540,20 @@ async function sendChatMessage(text) {
         if (!dataLine) continue;
         let data;
         try { data = JSON.parse(dataLine.slice(5)); } catch { continue; }
+        if (raw.includes("event: response.started") &&
+            data.user_message_id && opts.userBubble) {
+          opts.userBubble.dataset.msgId = data.user_message_id;
+          const key = `m${data.user_message_id}`;
+          state.msgText.set(key,
+            state.msgText.get(opts.userBubble.dataset.msgKey) || "");
+          opts.userBubble.dataset.msgKey = key;
+          // Agora a mensagem tem id: ganha o botão editar.
+          const actions = opts.userBubble.querySelector(".msg-actions");
+          if (actions && !actions.querySelector('[data-msg-action="edit"]')) {
+            actions.insertAdjacentHTML("afterbegin",
+              msgActionBtn("edit", "Editar e reenviar"));
+          }
+        }
         const model = data.model || data.model_id || data.deployment;
         if (data.mode || model) {
           paintChatBadges(data.mode, model);
@@ -1327,30 +1565,320 @@ async function sendChatMessage(text) {
           if (tokens !== null) parts.push(fmtNum(tokens) + " tokens");
           metaEl.textContent = parts.join(" · ");
         }
-        if (raw.includes("event: response.delta")) {
+        if (raw.includes("event: response.sources")) {
+          const notes = [
+            ...(data.sources || []).map((s) => `Fonte lida: ${s.title} — ${s.final_url}`),
+            ...(data.failures || []).map((f) => `Link não lido: ${f.url} (${f.message})`),
+          ];
+          if (notes.length && !bubble.querySelector(".msg-sources")) {
+            metaEl.insertAdjacentHTML("beforebegin",
+              `<div class="msg-sources">${notes.map((n) => esc(n)).join("<br>")}</div>`);
+          }
+        } else if (raw.includes("event: response.delta")) {
           if (!gotDelta) { gotDelta = true; textEl.textContent = ""; }
-          textEl.textContent += data.delta;
+          answer += data.delta;
+          textEl.textContent = answer;
           scrollMessages(false);
+        } else if (raw.includes("event: response.completed")) {
+          completed = data;
+          if (data.content) answer = data.content;
         } else if (raw.includes("event: response.failed")) {
-          toast(data.error || "A IA falhou ao responder.");
-          bubble.remove();
+          failed = data.error || "A IA falhou ao responder.";
         }
       }
     }
-    /* Fim do stream: aplica formatação (código/tabelas) ao texto completo. */
-    if (textEl.isConnected && textEl.textContent) {
-      textEl.innerHTML = formatMsgContent(textEl.textContent);
+    if (failed) {
+      bubble.remove();
+      toast(failed);
+      if (opts.onHttpError) opts.onHttpError(failed);
+      return false;
     }
+    /* Fim do stream: formatação (código/tabelas) + botões da resposta. */
+    if (textEl.isConnected) {
+      textEl.innerHTML = formatMsgContent(answer);
+      textEl.classList.remove("stream-text");
+      const key = completed?.message_id ? `m${completed.message_id}`
+        : `t${++msgKeySeq}`;
+      bubble.dataset.msgKey = key;
+      if (completed?.message_id) bubble.dataset.msgId = completed.message_id;
+      state.msgText.set(key, answer);
+      bubble.insertAdjacentHTML("beforeend", msgActionsHtml(
+        { role: "assistant", id: completed?.message_id || null }, false));
+      paintLastAssistant();
+    }
+    return true;
   } catch (err) {
+    if (err.name === "AbortError") {
+      // Parar geração: o servidor salva a resposta parcial; aqui ela
+      // fica visível e a lista é ressincronizada para ganhar os ids.
+      if (gotDelta && answer.trim()) {
+        textEl.innerHTML = formatMsgContent(answer);
+        metaEl.textContent = (metaEl.textContent ? metaEl.textContent + " · " : "")
+          + "interrompido por você";
+        toast("Geração interrompida. A resposta parcial foi salva.");
+        setTimeout(() => refreshChatMessages(), 700);
+      } else {
+        bubble.remove();
+        toast("Geração interrompida antes da resposta.");
+      }
+      return false;
+    }
     bubble.remove();
     toast("Falha de conexão ao enviar: " + err.message);
+    if (opts.onHttpError) opts.onHttpError(err.message);
+    return false;
   } finally {
     state.chatSending = false;
+    state.chatAbort = null;
     if (sendBtn) sendBtn.disabled = false;
+    if (stopBtn) stopBtn.hidden = true;
     scrollMessages();
     loadAttachments(); // atualiza "a enviar" -> consumido
+    loadChatUsage();
   }
 }
+
+/* Ressincroniza as mensagens com o servidor (ids/feedback reais). */
+async function refreshChatMessages() {
+  const box = $("#messages");
+  if (!box || !state.conversationId) return;
+  try {
+    const data = await api(`${API}/conversations/${state.conversationId}`);
+    const messages = listFrom(data, ["messages", "items"]);
+    box.innerHTML = messages.map((m) => msgHtml(m)).join("") ||
+      `<div class="empty">Envie a primeira mensagem para começar.</div>`;
+    paintLastAssistant();
+    scrollMessages();
+  } catch { /* mantém o que está na tela */ }
+}
+
+async function sendChatMessage(text) {
+  const box = $("#messages");
+  if (!box || state.chatSending) return;
+  const sentAttachments = state.unsentAttachments;
+  state.unsentAttachments = [];
+  box.querySelector(".empty")?.remove();
+  box.insertAdjacentHTML("beforeend", msgHtml({
+    role: "user", content: text, mode: state.chatMode,
+    attachments: sentAttachments,
+  }));
+  const userBubble = box.lastElementChild;
+  scrollMessages();
+  // Rota real existente de envio (streaming SSE); o modo vai no corpo.
+  // Os anexos já estão ligados à conversa pelo POST de anexos.
+  await streamAssistant(
+    `${API}/chat/conversations/${state.conversationId}/stream`,
+    { content: text, mode: state.chatMode },
+    { userBubble });
+}
+
+/* ---------- Ações de cada mensagem ---------- */
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand("copy"); } catch { /* ok */ }
+    ta.remove();
+    return ok;
+  }
+}
+async function shareText(text) {
+  const shareData = { title: "Pandora Astra", text, url: location.href };
+  if (navigator.share) {
+    try { await navigator.share(shareData); return; }
+    catch (err) { if (err.name === "AbortError") return; }
+  }
+  const ok = await copyText(`${text}\n\n— Pandora Astra\n${location.href}`);
+  toast(ok ? "Resposta copiada para compartilhar."
+           : "Não foi possível compartilhar neste navegador.");
+}
+
+/* Ouvir resposta: rota TTS existente (cota media_tts do plano, ledger
+   no backend). Markdown é limpo para a leitura; teto de 2.000
+   caracteres da rota é avisado, nunca cortado em silêncio. */
+let ttsAudio = null, ttsBtn = null;
+function stopTts() {
+  if (ttsAudio) { ttsAudio.pause(); URL.revokeObjectURL(ttsAudio.src); }
+  ttsAudio = null;
+  if (ttsBtn) {
+    ttsBtn.setAttribute("aria-pressed", "false");
+    ttsBtn.setAttribute("aria-label", "Ouvir resposta");
+    ttsBtn.title = "Ouvir resposta";
+  }
+  ttsBtn = null;
+}
+async function listenToMessage(btn, text) {
+  if (ttsBtn === btn) { stopTts(); return; }
+  stopTts();
+  const clean = text
+    .replace(/```[\s\S]*?```/g, " (trecho de código omitido) ")
+    .replace(/[#>*_`|]/g, " ").replace(/\s+/g, " ").trim();
+  if (!clean) { toast("Nada para ouvir nesta resposta."); return; }
+  const truncated = clean.length > 2000;
+  btn.disabled = true;
+  try {
+    const resp = await fetch(`${API}/media/tts`, {
+      method: "POST", credentials: "same-origin",
+      headers: { "Content-Type": "application/json", "X-Requested-With": "PandoraAstra" },
+      body: JSON.stringify({ text: clean.slice(0, 2000), lang: "pt-BR" }),
+    });
+    if (!resp.ok) {
+      const data = await resp.json().catch(() => null);
+      throw new Error(data?.error?.message ||
+        (typeof data?.detail === "string" ? data.detail : null) ||
+        `Erro HTTP ${resp.status}`);
+    }
+    const url = URL.createObjectURL(await resp.blob());
+    ttsAudio = new Audio(url);
+    ttsBtn = btn;
+    btn.setAttribute("aria-pressed", "true");
+    btn.setAttribute("aria-label", "Parar de ouvir");
+    btn.title = "Parar de ouvir";
+    ttsAudio.onended = stopTts;
+    await ttsAudio.play();
+    if (truncated) toast("Resposta longa: ouvindo os primeiros 2.000 caracteres.");
+  } catch (err) {
+    stopTts();
+    toast("Não foi possível ouvir: " + err.message);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function setFeedback(bubble, btn, rating) {
+  const messageId = bubble.dataset.msgId;
+  const likeBtn = bubble.querySelector('[data-msg-action="like"]');
+  const dislikeBtn = bubble.querySelector('[data-msg-action="dislike"]');
+  const current = likeBtn?.getAttribute("aria-pressed") === "true" ? "like"
+    : dislikeBtn?.getAttribute("aria-pressed") === "true" ? "dislike" : null;
+  const next = current === rating ? null : rating;
+  const paint = (value) => {
+    likeBtn?.setAttribute("aria-pressed", value === "like" ? "true" : "false");
+    dislikeBtn?.setAttribute("aria-pressed", value === "dislike" ? "true" : "false");
+  };
+  paint(next); // otimista; reverte se o servidor recusar
+  try {
+    await api(
+      `${API}/conversations/${state.conversationId}/messages/${messageId}/feedback`,
+      { method: "POST", body: JSON.stringify({ rating: next }) });
+    toast(next === "like" ? "Obrigado pelo retorno!"
+      : next === "dislike" ? "Registrado. Vamos melhorar."
+      : "Voto removido.");
+    if (next === "dislike") {
+      openModal("O que pode melhorar? (opcional)", `
+        <label class="field">Motivo
+          <textarea name="reason" rows="3" maxlength="500"
+            placeholder="Ex.: resposta incompleta, tom, erro de fato…"></textarea>
+        </label>`, async (form) => {
+        const reason = String(form.get("reason") || "").trim();
+        if (reason) {
+          await api(
+            `${API}/conversations/${state.conversationId}/messages/${messageId}/feedback`,
+            { method: "POST",
+              body: JSON.stringify({ rating: "dislike", reason }) });
+          toast("Motivo registrado. Obrigado!");
+        }
+      }, "Enviar motivo");
+    }
+  } catch (err) {
+    paint(current);
+    toast(err.message);
+  }
+}
+
+async function regenerateMessage(bubble) {
+  const messageId = bubble.dataset.msgId;
+  if (!messageId || state.chatSending) return;
+  bubble.remove();
+  const ok = await streamAssistant(
+    `${API}/chat/conversations/${state.conversationId}/messages/${messageId}/regenerate/stream`,
+    { mode: state.chatMode },
+    { onHttpError: () => refreshChatMessages() });
+  if (!ok) refreshChatMessages();
+}
+
+function editMessage(bubble) {
+  const messageId = bubble.dataset.msgId;
+  if (!messageId || state.chatSending) return;
+  if (bubble.querySelector(".msg-edit")) return;
+  const body = bubble.querySelector(".msg-body");
+  const actions = bubble.querySelector(".msg-actions");
+  const original = state.msgText.get(bubble.dataset.msgKey) || "";
+  const editor = document.createElement("div");
+  editor.className = "msg-edit";
+  editor.innerHTML = `
+    <textarea maxlength="32000" aria-label="Editar sua mensagem"></textarea>
+    <div class="msg-edit-actions">
+      <button type="button" class="btn btn-sm" data-edit-cancel>Cancelar</button>
+      <button type="button" class="btn btn-sm btn-primary" data-edit-save>Salvar e reenviar</button>
+    </div>`;
+  const textarea = editor.querySelector("textarea");
+  textarea.value = original;
+  body.hidden = true;
+  if (actions) actions.hidden = true;
+  bubble.appendChild(editor);
+  textarea.focus();
+  textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+  const close = () => {
+    editor.remove();
+    body.hidden = false;
+    if (actions) actions.hidden = false;
+  };
+  editor.querySelector("[data-edit-cancel]").addEventListener("click", close);
+  editor.querySelector("[data-edit-save]").addEventListener("click", async () => {
+    const text = textarea.value.trim();
+    if (!text) { toast("A mensagem não pode ficar vazia."); return; }
+    const following = [];
+    let node = bubble.nextElementSibling;
+    while (node) { following.push(node); node = node.nextElementSibling; }
+    if (following.length && !confirm(
+        "Editar esta mensagem remove as mensagens seguintes desta conversa "
+        + "e gera uma nova resposta (consome 1 mensagem da cota). Continuar?")) {
+      return;
+    }
+    close();
+    following.forEach((el) => el.remove());
+    body.innerHTML = formatMsgContent(text);
+    state.msgText.set(bubble.dataset.msgKey, text);
+    const ok = await streamAssistant(
+      `${API}/chat/conversations/${state.conversationId}/messages/${messageId}/edit/stream`,
+      { content: text, mode: state.chatMode },
+      { onHttpError: () => refreshChatMessages() });
+    if (!ok) refreshChatMessages();
+    else refreshChatMessages(); // marca "editada" e ids reais
+  });
+}
+
+/* Delegação única dos botões de mensagem (chat e visitante). */
+document.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-msg-action]");
+  if (!btn || btn.disabled) return;
+  const bubble = btn.closest(".msg");
+  if (!bubble) return;
+  const text = state.msgText.get(bubble.dataset.msgKey) || "";
+  const action = btn.dataset.msgAction;
+  if (action === "copy") {
+    copyText(text).then((ok) =>
+      toast(ok ? "Copiado." : "Não foi possível copiar neste navegador."));
+  } else if (action === "share") {
+    shareText(text);
+  } else if (action === "like" || action === "dislike") {
+    setFeedback(bubble, btn, action);
+  } else if (action === "listen") {
+    listenToMessage(btn, text);
+  } else if (action === "regenerate") {
+    regenerateMessage(bubble);
+  } else if (action === "edit") {
+    editMessage(bubble);
+  }
+});
 
 /* ---------- Artefatos ---------- */
 const ARTIFACT_TYPES = [
@@ -2066,6 +2594,7 @@ async function renderUsage() {
           : tokens.today !== null
             ? `<div class="muted small">Hoje: ${fmtNum(tokens.today)} tokens</div>` : ""}</div>
     </div>
+    <p class="muted small">${esc(u.tokens?.cost_note || "Custo monetário: não estimado — o preço oficial do GPT-6.3 Astra ainda não foi publicado; tokens são reais e qualquer conversão para dinheiro seria apenas estimativa sem base oficial.")}</p>
     <h2 class="section-title">Histórico de uso (ledger)</h2>
     ${u.ledger.length ? `<div class="list">${u.ledger.map((l) => `
       <div class="row-item"><span class="grow"><strong>${esc(l.kind)}</strong>
@@ -2402,12 +2931,13 @@ function legalHtml(kind) {
     <h1>Política de Privacidade</h1>
     <p class="muted">Pandora Astra · Vigência: 23 de dezembro de 2026 · Contato: ${support}</p>
     <h2>1. Quem trata seus dados</h2>
-    <p>O Pandora Astra é operado pelo seu proprietário, que atua como controlador dos dados pessoais tratados na plataforma para as finalidades desta política. A identificação empresarial completa (razão social/CNPJ e endereço) está pendente de publicação; enquanto isso, o canal oficial para privacidade e suporte é ${support}. Não inventamos dados cadastrais.</p>
+    <p>O Pandora Astra é operado pelo seu proprietário, que atua como controlador dos dados pessoais tratados na plataforma para as finalidades desta política. O canal oficial para privacidade, suporte e exercício de direitos é ${support}.</p>
     <h2>2. Dados que coletamos</h2>
     <ul><li><strong>Cadastro:</strong> nome, e-mail, senha protegida por hash, plano, aceite dos termos e data de criação.</li>
     <li><strong>Uso:</strong> conversas, prompts, projetos, arquivos, anexos, artefatos, memórias que você salvar, jobs e registros de consumo/cotas/tokens.</li>
     <li><strong>Pagamento:</strong> plano, provedor (Mercado Pago ou Stripe), status da assinatura e identificadores da transação. Não armazenamos número completo de cartão; o pagamento ocorre no ambiente do provedor.</li>
-    <li><strong>Técnicos e segurança:</strong> sessões, registros de acesso e eventos necessários para operar, prevenir abuso e investigar falhas.</li></ul>
+    <li><strong>Técnicos e segurança:</strong> sessões, registros de acesso e eventos necessários para operar, prevenir abuso e investigar falhas.</li>
+    <li><strong>Modo visitante:</strong> mensagens do teste sem cadastro, cookie de sessão temporária e hashes de IP/dispositivo usados só para aplicar o limite de mensagens e prevenir abuso; ao cadastrar ou entrar, a conversa pode migrar para a sua conta.</li></ul>
     <h2>3. Para que usamos</h2>
     <p>Para criar e proteger sua conta, entregar os serviços de IA e criação, aplicar cotas do plano, processar assinaturas, prestar suporte, prevenir fraude/abuso, cumprir obrigações legais e melhorar a plataforma com métricas agregadas.</p>
     <h2>4. Bases legais (LGPD)</h2>
@@ -2435,7 +2965,8 @@ function legalHtml(kind) {
     <p>O Pandora Astra é uma plataforma de inteligência artificial para conversar, programar, criar sites, projetos, documentos, jogos 2D e 3D, artefatos e automações, conforme os recursos efetivamente disponíveis e as cotas do seu plano. Recursos indisponíveis no servidor são marcados como indisponíveis, com o motivo, e não fazem parte da oferta enquanto não estiverem ativos.</p>
     <h2>2. Cadastro e conta</h2>
     <p>Você deve fornecer dados verdadeiros, manter sua senha em sigilo e responder pelas atividades da sua conta. Avise imediatamente o suporte se suspeitar de acesso não autorizado. Contas podem ser bloqueadas em caso de fraude, abuso, risco de segurança ou descumprimento destes termos, com registro administrativo.</p>
-    <h2>3. Plano Free de teste</h2>
+    <h2>3. Modo visitante e plano Free de teste</h2>
+    <p>Sem cadastro, o modo visitante permite testar o chat com limite pequeno — atualmente 5 mensagens no total por sessão, modos até Balanced, sem projetos, arquivos, downloads ou painel administrativo. Ao atingir o limite, é necessário criar conta para continuar; a conversa de visitante pode ser migrada para a conta criada ou acessada. Tentativas de burlar o limite podem ser bloqueadas por controles anti-abuso.</p>
     <p>O plano Free é gratuito e limitado — atualmente 5 mensagens de IA por dia, 1 projeto e 20 MB de armazenamento — apenas para testar a plataforma. Gerações de programação, site, documento, jogo e automação contam na cota diária. Os limites vigentes são os exibidos na página de Planos.</p>
     <h2>4. Planos pagos e cotas</h2>
     <p>Starter, Creator, Pro, Ultra e Business são mensais e só são liberados após confirmação do pagamento pelo Mercado Pago ou Stripe. Clicar em assinar ou abrir o checkout não libera plano pago. Cada plano tem cotas diárias de IA/gerações, limite de projetos e armazenamento exibidos antes da contratação e aplicados no servidor. Ao atingir a cota, novas gerações podem ser recusadas até a renovação diária ou troca de plano.</p>
@@ -2461,7 +2992,7 @@ function legalHtml(kind) {
     <h2>14. Lei aplicável e foro</h2>
     <p>Aplicam-se as leis brasileiras, incluindo CDC, LGPD e Marco Civil da Internet. Fica eleito o foro do domicílio do consumidor quando a lei assim determinar; nos demais casos, o foro competente conforme a legislação brasileira.</p>
     <h2>15. Contato</h2>
-    <p>Suporte: ${support}. A identificação empresarial completa está pendente de publicação e será acrescentada aqui; não usamos CNPJ, razão social ou endereço fictícios.</p>`;
+    <p>Suporte e contato oficial: ${support}. Dúvidas, reclamações, cancelamentos e pedidos relacionados a estes termos podem ser feitos por esse e-mail ou pelo canal Reclamações e Sugestões no app.</p>`;
 }
 
 function showLegal(kind) {
@@ -2529,6 +3060,29 @@ async function loadAdminTab(quiet = false) {
     $("#admin-retry")?.addEventListener("click", () => loadAdminTab());
   }
 }
+function adminObservabilityHtml(obs) {
+  if (!obs) return `<section class="panel-box"><h3>Observabilidade</h3><p class="muted">Sem dados.</p></section>`;
+  const lat = (obs.latencies_top_p95 || []).slice(0, 5);
+  return `<section class="panel-box"><h3>Observabilidade (processo)</h3>
+    <p class="muted">Requisições medidas: <strong>${fmtNum(obs.requests_total)}</strong> ·
+    Erros 5xx: <strong>${fmtNum(obs.errors_5xx)}</strong> (${esc(String(obs.error_rate_5xx_percent ?? 0))}%) ·
+    Uptime: ${Math.floor((obs.uptime_seconds || 0) / 60)} min</p>
+    ${lat.length ? lat.map((l) => `<p class="muted small">${esc(l.series)} · p95 ${fmtNum(Math.round(l.p95_ms || 0))} ms · ${fmtNum(l.count)} amostras</p>`).join("") : `<p class="muted small">Sem latências medidas ainda.</p>`}
+    <h4>Erros HTTP recentes</h4>
+    ${(obs.recent_errors || []).length ? obs.recent_errors.slice(0, 10).map((e) => `<p class="muted small">${esc(e.method || "")} ${esc(e.route || "")} · ${esc(String(e.status || ""))} · ${esc(e.error_type || "")} — ${esc(e.message || "")}</p>`).join("") : `<p class="muted small">Nenhum erro recente registrado.</p>`}
+    <p class="muted small">${esc(obs.note || "")}</p></section>`;
+}
+function adminAlertsHtml(alerts) {
+  if (!alerts) return `<section class="panel-box"><h3>Alertas externos</h3><p class="muted">Sem dados.</p></section>`;
+  const email = alerts.by_email_status || {};
+  return `<section class="panel-box"><h3>Alertas externos</h3>
+    <p class="muted">Ativos: <strong>${fmtNum(alerts.active || 0)}</strong> · Resolvidos: ${fmtNum(alerts.resolved || 0)} ·
+    E-mail para ${esc(alerts.recipient || "usaesuporte@gmail.com")}: enviados ${fmtNum(email.sent || 0)} ·
+    falhas ${fmtNum(email.failed || 0)} · não configurado ${fmtNum(email.not_configured || 0)} ·
+    pendentes ${fmtNum(email.pending || 0)}</p>
+    ${(alerts.recent || []).length ? alerts.recent.slice(0, 10).map((a) => `<p class="muted small">[${esc(a.severity)}] ${esc(a.title)} · ${fmtNum(a.occurrences)}x · e-mail: ${esc(a.email_status)} · ${fmtDate(a.last_seen_at)}</p>`).join("") : `<p class="muted small">Nenhum alerta registrado.</p>`}
+    <p class="muted small">${esc(alerts.note || "")}</p></section>`;
+}
 async function adminOverview(body) {
   const d = await api(`${API}/admin/overview`);
   const c = d.counts, r = d.resources, gb = (b) => (b / 1024 ** 3).toFixed(1) + " GB";
@@ -2550,7 +3104,11 @@ async function adminOverview(body) {
         CPU: ${r.cpu_logical} lógicos · RAM livre ${gb(r.ram_free_bytes)} de ${gb(r.ram_total_bytes)}<br>
         GPU: ${r.gpu ? `${esc(r.gpu.name)} · ${r.gpu.vram_used_mb}/${r.gpu.vram_total_mb} MiB · ${r.gpu.util_percent}%` : "não detectada"}<br>
         Disco livre: ${gb(r.disk.free_bytes)} · App: ${(r.process_rss_bytes / 1024 ** 2).toFixed(0)} MB<br>
-        Pressão: ${esc(r.pressure)} · Filas: ${esc(JSON.stringify(r.queues))}</p></section>
+        Pressão: ${esc(r.pressure)} · Filas de jobs: ${esc(JSON.stringify(r.queues))}<br>
+        Governor em uso: ${esc(JSON.stringify(r.in_use_by_caller || r.in_use || {}))} ·
+        aguardando slot: ${esc(JSON.stringify(r.waiting_by_caller || r.waiting || {}))}</p></section>
+      ${adminObservabilityHtml(d.observability)}
+      ${adminAlertsHtml(d.alerts)}
       <section class="panel-box"><h3>Erros recentes</h3>${d.recent_errors.length
         ? d.recent_errors.map((e) => `<p class="muted small">#${e.id} ${esc(e.kind)} — ${esc(e.error || "sem detalhe")} · ${fmtDate(e.updated_at)}</p>`).join("")
         : `<p class="muted">Nenhum job com falha.</p>`}</section>
@@ -2648,6 +3206,8 @@ async function adminUsage(body) {
       <div class="stat-card"><div class="muted small">Tokens saída</div><div class="value">${fmtNum(d.tokens.output_tokens)}</div></div>
       <div class="stat-card"><div class="muted small">Tokens hoje</div><div class="value">${fmtNum(d.tokens.total_tokens_today)}</div></div>
       <div class="stat-card"><div class="muted small">Respostas com usage</div><div class="value">${fmtNum(d.tokens.responses_with_usage)}</div></div>
+      <div class="stat-card"><div class="muted small">Custo monetário (GPT-6.3)</div><div class="value">não estimado</div>
+        <div class="muted small">sem preço oficial publicado; tokens reais, conversão seria só estimativa</div></div>
     </div><p class="muted small">${esc(d.tokens.cost_note)}</p>
     <div class="admin-grid">
       <section class="panel-box"><h3>Por serviço</h3>${adminBars(d.by_service, "quantity")}</section>
@@ -2702,6 +3262,7 @@ async function adminOperations(body) {
 }
 async function adminSystem(body) {
   const d = await api(`${API}/admin/system`), r = d.resources;
+  const bk = await api(`${API}/admin/backup/status`).catch(() => null);
   const gb = (b) => (b / 1024 ** 3).toFixed(1) + " GB";
   body.innerHTML = `
     <div class="cards admin-cards">
@@ -2716,6 +3277,29 @@ async function adminSystem(body) {
       GPU ${r.gpu ? `${esc(r.gpu.name)} · ${r.gpu.vram_used_mb}/${r.gpu.vram_total_mb} MiB · ${r.gpu.util_percent}%` : "não detectada"} ·
       Pressão ${esc(r.pressure)} · Concorrência ${esc(JSON.stringify(r.concurrency_limits))} ·
       Filas ${esc(JSON.stringify(r.queues))} · Em uso ${esc(JSON.stringify(r.in_use))}</p></section>
+    <div class="admin-grid">
+      <section class="panel-box"><h3>Health detalhado (proprietário)</h3>
+        <p class="muted">Status: <strong>${esc(d.health_detailed?.status || "—")}</strong> ·
+        Banco: ${d.health_detailed?.checks?.database ? "OK" : "falha"} ·
+        Disco acima do limiar de alerta: ${d.health_detailed?.checks?.disk_above_alert_threshold ? "sim" : "não"}<br>
+        Jobs: ${esc(JSON.stringify(d.health_detailed?.jobs_by_status || {}))} ·
+        falhas na última hora: ${fmtNum(d.health_detailed?.failed_jobs_last_hour || 0)}<br>
+        E-mail de alertas: ${esc(d.health_detailed?.email?.status || "—")} para ${esc(d.health_detailed?.email?.alert_recipient || "usaesuporte@gmail.com")} ·
+        IA: ${d.health_detailed?.provider?.configured ? "configurada" : "não configurada"}</p>
+        <button class="btn btn-sm" id="admin-alerts-check" type="button">Verificar alertas agora</button>
+        <span class="muted small" id="admin-alerts-result"></span></section>
+      ${adminObservabilityHtml(d.observability)}
+      ${adminAlertsHtml(d.alerts)}
+    </div>
+    <section class="panel-box"><h3>Backup automático (VM)</h3>
+      ${bk ? `<p class="muted">Destino: <strong>${esc(bk.destination_label || "F:\\PandoraAstra\\backups-agendados (VM)")}</strong> ·
+        ${esc(bk.schedule || "diário às 03:00")} · retenção de ${esc(String(bk.retention ?? 14))} cópias ·
+        chave configurada: <strong>${bk.key_configured ? "sim" : "não"}</strong></p>
+        ${(bk.recent_backups || []).map((b) =>
+          `<p class="muted small">${esc(b.name)} · ${(b.size_bytes / 1024 ** 2).toFixed(2)} MB · ${esc(b.modified_at)}</p>`).join("") ||
+          `<p class="muted small">Nenhum backup ainda no destino.</p>`}`
+        : `<p class="muted small">Status do backup indisponível.</p>`}
+    </section>
     <h3 class="section-title">Erros recentes</h3>
     ${adminTable(["Job", "Tipo", "Erro", "Quando"],
       d.recent_errors.map((e) => `<tr><td>#${e.id}</td><td>${esc(e.kind)}</td><td>${esc(e.error || "—")}</td><td>${fmtDate(e.updated_at)}</td></tr>`).join(""))}
@@ -2728,6 +3312,15 @@ async function adminSystem(body) {
     ${adminTable(["Quando", "Ação", "Alvo", "Detalhe"],
       d.audit.map((a) => `<tr><td>${fmtDate(a.created_at)}</td><td>${esc(a.action)}</td>
         <td>${esc(a.target_type)} ${esc(a.target_id)}</td><td>${esc(a.detail)}</td></tr>`).join(""))}`;
+  $("#admin-alerts-check")?.addEventListener("click", async (e) => {
+    const out = $("#admin-alerts-result");
+    e.target.disabled = true;
+    try {
+      const r = await api(`${API}/admin/alerts/check`, { method: "POST" });
+      if (out) out.textContent = `Verificado: ${r.recorded_count} alerta(s) nesta checagem · e-mail enviados ${r.dispatch.sent}, falhas ${r.dispatch.failed}, não configurado ${r.dispatch.not_configured}.`;
+      setTimeout(() => loadAdminTab(true), 800);
+    } catch (err) { if (out) out.textContent = err.message; e.target.disabled = false; }
+  });
 }
 async function adminSettings(body) {
   const d = await api(`${API}/admin/settings`);
@@ -3007,6 +3600,29 @@ async function renderProfile() {
         <button class="btn" type="submit">Trocar senha</button>
       </form>
 
+      ${u.role === "OWNER" ? `<section class="stat-card" id="profile-mfa-card">
+        <h3>Verificação em duas etapas (MFA)</h3>
+        <p class="muted small">Proteção extra da sua conta administradora
+          (${esc(u.email)}). É opcional: enquanto não ativar, seu acesso
+          continua normal, sem travar nada.</p>
+        <div id="profile-mfa-status" class="studio-result">
+          <p class="muted small">Consultando estado…</p></div>
+        <label class="field">Sua senha
+          <input id="profile-mfa-password" type="password" autocomplete="current-password"></label>
+        <label class="field">Código do aplicativo autenticador
+          <input id="profile-mfa-code" maxlength="32" inputmode="numeric"
+            placeholder="000000"></label>
+        <div class="row-actions" style="flex-wrap:wrap">
+          <button class="btn" id="profile-mfa-setup" type="button">1. Gerar chave</button>
+          <button class="btn btn-primary" id="profile-mfa-enable" type="button">2. Ativar MFA</button>
+          <button class="btn" id="profile-mfa-disable" type="button">Desativar</button>
+        </div>
+        <p class="muted small">Passo a passo: clique em Gerar chave, adicione a
+          chave no Google Authenticator (ou similar), digite o código de
+          6 dígitos e clique em Ativar MFA. Guarde os códigos de recuperação.</p>
+        <div id="profile-mfa-result" class="studio-result"></div>
+      </section>` : ""}
+
       <section class="stat-card">
         <h3>Sessões ativas (${p.sessions.length})</h3>
         <div class="list">${p.sessions.map((s) => `<div class="artifact-meta">
@@ -3037,6 +3653,59 @@ async function renderProfile() {
         <button class="btn btn-danger" type="submit">Excluir minha conta</button>
       </form>
     </div>`;
+
+  if (u.role === "OWNER") {
+    const loadProfileMfa = async () => {
+      try {
+        const st = await api(`${API}/auth/mfa/status`);
+        $("#profile-mfa-status").innerHTML =
+          `<p>MFA: <strong>${st.enabled ? "ativo" : "não ativado"}</strong></p>`;
+      } catch (err) { $("#profile-mfa-status").textContent = err.message; }
+    };
+    loadProfileMfa();
+    const pmfaBody = () => ({
+      password: $("#profile-mfa-password").value,
+      code: $("#profile-mfa-code").value.trim(),
+    });
+    $("#profile-mfa-setup").addEventListener("click", async (e) => {
+      e.target.disabled = true;
+      try {
+        const data = await api(`${API}/auth/mfa/setup`, {
+          method: "POST",
+          body: JSON.stringify({ password: $("#profile-mfa-password").value }),
+        });
+        $("#profile-mfa-result").innerHTML =
+          `<p>Adicione no autenticador (mostrado uma única vez):</p>
+           <pre class="studio-pre">${esc(data.secret_base32 || "")}\n${esc(data.otpauth_uri || "")}</pre>
+           <p class="muted small">Depois digite o código gerado e clique em Ativar MFA.</p>`;
+      } catch (err) { toast(err.message); }
+      finally { e.target.disabled = false; }
+    });
+    $("#profile-mfa-enable").addEventListener("click", async (e) => {
+      e.target.disabled = true;
+      try {
+        const data = await api(`${API}/auth/mfa/enable`, {
+          method: "POST", body: JSON.stringify(pmfaBody()),
+        });
+        $("#profile-mfa-result").innerHTML =
+          `<p><strong>MFA ativo.</strong> Guarde os códigos de recuperação
+             (mostrados uma única vez):</p>
+           <pre class="studio-pre">${esc((data.recovery_codes || []).join("\n"))}</pre>`;
+        loadProfileMfa();
+      } catch (err) { toast(err.message); }
+      finally { e.target.disabled = false; }
+    });
+    $("#profile-mfa-disable").addEventListener("click", async (e) => {
+      e.target.disabled = true;
+      try {
+        await api(`${API}/auth/mfa/disable`, {
+          method: "POST", body: JSON.stringify(pmfaBody()),
+        });
+        toast("MFA desativado."); loadProfileMfa();
+      } catch (err) { toast(err.message); }
+      finally { e.target.disabled = false; }
+    });
+  }
 
   $("#avatar-input").addEventListener("change", async (e) => {
     const file = e.target.files[0]; if (!file) return;
@@ -3138,6 +3807,286 @@ function showJobProgress(id, job) {
   box.querySelector(".job-progress-bar").style.width = (job.progress || 0) + "%";
   box.querySelector(".job-progress").setAttribute("aria-valuenow", job.progress || 0);
 }
+/* ---------- Marketplace de extensões/agentes declarativos ---------- */
+async function renderMarketplace() {
+  const [catalog, mine] = await Promise.all([
+    api(`${API}/extensions/marketplace/catalog`),
+    api(`${API}/extensions`).catch(() => ({ extensions: [] })),
+  ]);
+  let items = catalog.items || [];
+  let quota = catalog.quota || { used: 0, limit: 0, remaining: 0 };
+  const catalogSlugs = new Set(items.map((i) => i.slug));
+  let custom = (mine.extensions || []).filter((x) => !catalogSlugs.has(x.ext_id));
+  const filters = { q: "", kind: "", category: "", onlyInstalled: false };
+  const renderedPrompts = new Map();
+  const SHORT_VARS = new Set(["topicos", "quantidade", "dias", "segundos",
+    "prazo", "nivel", "tom", "idioma", "rede", "empresa"]);
+
+  $("#content").innerHTML = `
+    <div class="page-head"><h2>Marketplace</h2><span class="spacer"></span>
+      <span class="badge completed">declarativo · sem código arbitrário</span></div>
+    <p class="muted">Agentes e extensões prontos da Pandora Astra: são
+      modelos de prompt aprovados por você, sem cobrança avulsa. Instalar
+      usa a cota de extensões do seu plano; enviar o prompt ao chat usa a
+      sua cota diária de IA, como qualquer mensagem.</p>
+    <div class="panel-box marketplace-quota" id="market-quota"></div>
+    <div class="toolbar marketplace-toolbar" role="search">
+      <input id="market-q" class="text-input grow" type="search"
+        placeholder="Buscar agente ou extensão…" aria-label="Buscar no marketplace">
+      <select id="market-kind" class="mode-select" aria-label="Tipo">
+        <option value="">Agentes e extensões</option>
+        ${(catalog.kinds || []).map((k) =>
+          `<option value="${esc(k.id)}">${esc(k.label)}s</option>`).join("")}
+      </select>
+      <select id="market-category" class="mode-select" aria-label="Categoria">
+        <option value="">Todas as categorias</option>
+        ${(catalog.categories || []).map((c) =>
+          `<option value="${esc(c)}">${esc(c)}</option>`).join("")}
+      </select>
+      <label class="check-line"><input id="market-installed" type="checkbox">
+        Só instalados</label>
+    </div>
+    <div class="marketplace-grid" id="market-grid"></div>
+    <div id="market-custom"></div>`;
+
+  const drawQuota = () => {
+    const pct = quota.limit ? Math.min(100, Math.round(quota.used / quota.limit * 100)) : 0;
+    $("#market-quota").innerHTML = `
+      <strong>${quota.used} de ${quota.limit} extensões instaladas</strong>
+      <span class="muted small"> · plano ${esc(quota.plan_name || quota.plan_id || "")}
+      · restam ${quota.remaining}</span>
+      <div class="meter" role="progressbar" aria-valuenow="${quota.used}"
+        aria-valuemin="0" aria-valuemax="${quota.limit}"
+        aria-label="Cota de extensões instaladas"><div style="width:${pct}%"></div></div>`;
+  };
+
+  const varField = (slug, tpl, v) => `
+    <label class="field">${esc(v.replace(/_/g, " "))}
+      ${SHORT_VARS.has(v)
+        ? `<input data-market-var="${esc(v)}" maxlength="200">`
+        : `<textarea data-market-var="${esc(v)}" rows="3" maxlength="8000"></textarea>`}
+    </label>`;
+
+  const usePanel = (item) => `
+    <div class="marketplace-use" data-use-panel="${esc(item.slug)}" hidden>
+      ${item.prompt_templates.map((tpl) => `
+        <div class="marketplace-template" data-template="${esc(tpl.id)}">
+          <strong>${esc(tpl.title)}</strong>
+          ${tpl.variables.map((v) => varField(item.slug, tpl, v)).join("")}
+          <div class="row-actions">
+            <button class="btn btn-sm btn-primary" type="button"
+              data-market-render="${esc(item.slug)}"
+              data-template-id="${esc(tpl.id)}">Gerar prompt</button>
+            <button class="btn btn-sm" type="button" hidden
+              data-market-send="${esc(item.slug)}"
+              data-template-id="${esc(tpl.id)}">Enviar para nova conversa</button>
+          </div>
+          <pre class="studio-pre" data-render-result hidden></pre>
+        </div>`).join("")}
+    </div>`;
+
+  const cardHtml = (item) => {
+    const quotaFull = !item.installed && quota.remaining <= 0;
+    const blocked = !item.installed && !item.plan_allowed;
+    return `
+    <article class="card marketplace-card" data-market-card="${esc(item.slug)}">
+      <div class="marketplace-card-head">
+        <span class="service-icon" aria-hidden="true">${esc(item.icon || "◈")}</span>
+        <div class="grow"><h3>${esc(item.name)}</h3>
+          <span class="muted small">${esc(item.author)} · v${esc(item.version)}</span></div>
+      </div>
+      <div class="marketplace-badges">
+        <span class="badge mode">${esc(item.kind_label)}</span>
+        <span class="badge">${esc(item.category)}</span>
+        <span class="badge">plano ${esc(item.min_plan_name)}+</span>
+        ${item.installed
+          ? `<span class="badge ${item.enabled ? "completed" : "archived"}">${item.enabled ? "instalado · ativo" : "instalado · desativado"}</span>`
+          : ""}
+        ${item.update_available ? `<span class="badge running">atualização disponível</span>` : ""}
+      </div>
+      <p class="muted small marketplace-desc">${esc(item.description)}</p>
+      <p class="muted small">Inclui: ${item.prompt_templates.map((t) => esc(t.title)).join(" · ")}<br>
+        Permissão: ${item.permissions_detail.map((p) =>
+          `<span title="${esc(p.description)}">${esc(p.id)}</span>`).join(", ")}</p>
+      <div class="row-actions marketplace-actions">
+        ${item.installed ? `
+          <button class="btn btn-sm btn-primary" type="button"
+            data-market-use="${esc(item.slug)}" aria-expanded="false"
+            ${item.enabled ? "" : "disabled title=\"Ative para usar\""}>Usar</button>
+          <button class="btn btn-sm" type="button" aria-pressed="${item.enabled}"
+            data-market-toggle="${esc(item.slug)}">${item.enabled ? "Desativar" : "Ativar"}</button>
+          ${item.update_available ? `<button class="btn btn-sm" type="button"
+            data-market-install="${esc(item.slug)}">Atualizar</button>` : ""}
+          <button class="btn btn-sm btn-danger" type="button"
+            data-market-remove="${esc(item.slug)}">Remover</button>`
+        : blocked ? `
+          <button class="btn btn-sm" type="button" disabled>Requer plano ${esc(item.min_plan_name)}</button>
+          <button class="btn btn-sm btn-primary" type="button" data-market-plans>Ver planos</button>`
+        : quotaFull ? `
+          <button class="btn btn-sm" type="button" disabled>Limite do plano atingido</button>
+          <button class="btn btn-sm btn-primary" type="button" data-market-plans>Ver planos</button>`
+        : `<button class="btn btn-sm btn-primary" type="button"
+            data-market-install="${esc(item.slug)}">Instalar</button>`}
+      </div>
+      ${item.installed && item.enabled ? usePanel(item) : ""}
+    </article>`;
+  };
+
+  const drawCustom = () => {
+    $("#market-custom").innerHTML = custom.length ? `
+      <h3 class="section-title">Suas extensões fora do catálogo</h3>
+      <div class="list">${custom.map((x) => `
+        <div class="row-item"><span class="grow"><strong>${esc(x.name)}</strong>
+          <span class="badge ${x.enabled ? "completed" : "archived"}">${x.enabled ? "ativa" : "desativada"}</span>
+          <span class="muted small">${esc(x.ext_id)} · v${esc(x.version)}</span></span>
+          <button class="btn btn-sm" type="button" data-custom-toggle="${x.id}"
+            data-enabled="${x.enabled ? 1 : 0}">${x.enabled ? "Desativar" : "Ativar"}</button>
+          <button class="btn btn-sm btn-danger" type="button"
+            data-custom-remove="${x.id}">Remover</button>
+        </div>`).join("")}</div>` : "";
+  };
+
+  const draw = () => {
+    drawQuota();
+    const q = filters.q.trim().toLowerCase();
+    const visible = items.filter((i) =>
+      (!q || [i.name, i.description, i.category, (i.tags || []).join(" ")]
+        .join(" ").toLowerCase().includes(q)) &&
+      (!filters.kind || i.kind === filters.kind) &&
+      (!filters.category || i.category === filters.category) &&
+      (!filters.onlyInstalled || i.installed));
+    $("#market-grid").innerHTML = visible.length
+      ? visible.map(cardHtml).join("")
+      : `<div class="empty">Nenhum item encontrado com esses filtros.</div>`;
+    drawCustom();
+  };
+
+  const replaceItem = (fresh) => {
+    items = items.map((i) => (i.slug === fresh.slug ? fresh : i));
+  };
+  const busyBtn = async (btn, fn) => {
+    btn.disabled = true;
+    try { await fn(); } catch (err) { toast(err.message); draw(); }
+  };
+
+  $("#market-q").addEventListener("input", (e) => { filters.q = e.target.value; draw(); });
+  $("#market-kind").addEventListener("change", (e) => { filters.kind = e.target.value; draw(); });
+  $("#market-category").addEventListener("change", (e) => { filters.category = e.target.value; draw(); });
+  $("#market-installed").addEventListener("change", (e) => {
+    filters.onlyInstalled = e.target.checked; draw();
+  });
+
+  $("#market-grid").addEventListener("click", (e) => {
+    const btn = e.target.closest("button");
+    if (!btn || btn.disabled) return;
+    if (btn.hasAttribute("data-market-plans")) { navigate("plans"); return; }
+    const installSlug = btn.dataset.marketInstall;
+    if (installSlug) {
+      busyBtn(btn, async () => {
+        const data = await api(
+          `${API}/extensions/marketplace/${encodeURIComponent(installSlug)}/install`,
+          { method: "POST", body: JSON.stringify({}) });
+        replaceItem(data.item);
+        if (data.created) { quota.used += 1; quota.remaining = Math.max(0, quota.remaining - 1); }
+        toast(`${data.item.name} ${data.created ? "instalado" : "atualizado"}.`);
+        draw();
+      });
+      return;
+    }
+    const toggleSlug = btn.dataset.marketToggle;
+    if (toggleSlug) {
+      const item = items.find((i) => i.slug === toggleSlug);
+      busyBtn(btn, async () => {
+        const data = await api(
+          `${API}/extensions/marketplace/${encodeURIComponent(toggleSlug)}`,
+          { method: "PATCH", body: JSON.stringify({ enabled: !item.enabled }) });
+        replaceItem(data.item);
+        toast(data.item.enabled ? `${data.item.name} ativado.` : `${data.item.name} desativado.`);
+        draw();
+      });
+      return;
+    }
+    const removeSlug = btn.dataset.marketRemove;
+    if (removeSlug) {
+      const item = items.find((i) => i.slug === removeSlug);
+      if (!confirm(`Remover "${item.name}" da sua conta?`)) return;
+      busyBtn(btn, async () => {
+        await api(`${API}/extensions/marketplace/${encodeURIComponent(removeSlug)}`,
+          { method: "DELETE" });
+        replaceItem({ ...item, installed: false, enabled: false,
+          installation_id: null, installed_version: null, update_available: false });
+        quota.used = Math.max(0, quota.used - 1); quota.remaining += 1;
+        toast(`${item.name} removido.`);
+        draw();
+      });
+      return;
+    }
+    const useSlug = btn.dataset.marketUse;
+    if (useSlug) {
+      const panel = document.querySelector(
+        `[data-use-panel="${CSS.escape(useSlug)}"]`);
+      if (panel) {
+        panel.hidden = !panel.hidden;
+        btn.setAttribute("aria-expanded", String(!panel.hidden));
+        panel.querySelector("input, textarea")?.focus();
+      }
+      return;
+    }
+    const renderSlug = btn.dataset.marketRender;
+    if (renderSlug) {
+      const item = items.find((i) => i.slug === renderSlug);
+      const box = btn.closest(".marketplace-template");
+      const variables = {};
+      box.querySelectorAll("[data-market-var]").forEach((field) => {
+        variables[field.dataset.marketVar] = field.value.trim();
+      });
+      busyBtn(btn, async () => {
+        const data = await api(
+          `${API}/extensions/${item.installation_id}/prompts/${encodeURIComponent(btn.dataset.templateId)}/render`,
+          { method: "POST", body: JSON.stringify({ variables }) });
+        renderedPrompts.set(`${renderSlug}:${btn.dataset.templateId}`, data.rendered);
+        const pre = box.querySelector("[data-render-result]");
+        pre.textContent = data.rendered;
+        pre.hidden = false;
+        box.querySelector("[data-market-send]").hidden = false;
+        btn.disabled = false;
+      });
+      return;
+    }
+    const sendSlug = btn.dataset.marketSend;
+    if (sendSlug) {
+      const rendered = renderedPrompts.get(`${sendSlug}:${btn.dataset.templateId}`);
+      if (rendered) newConversation(rendered).catch((err) => toast(err.message));
+    }
+  });
+
+  $("#market-custom").addEventListener("click", (e) => {
+    const btn = e.target.closest("button");
+    if (!btn || btn.disabled) return;
+    if (btn.dataset.customToggle) {
+      busyBtn(btn, async () => {
+        const data = await api(`${API}/extensions/${btn.dataset.customToggle}`, {
+          method: "PATCH",
+          body: JSON.stringify({ enabled: btn.dataset.enabled !== "1" }),
+        });
+        custom = custom.map((x) => (x.id === data.extension.id ? data.extension : x));
+        draw();
+      });
+    } else if (btn.dataset.customRemove) {
+      if (!confirm("Remover esta extensão da sua conta?")) return;
+      busyBtn(btn, async () => {
+        await api(`${API}/extensions/${btn.dataset.customRemove}`, { method: "DELETE" });
+        custom = custom.filter((x) => String(x.id) !== btn.dataset.customRemove);
+        quota.used = Math.max(0, quota.used - 1); quota.remaining += 1;
+        toast("Extensão removida.");
+        draw();
+      });
+    }
+  });
+
+  draw();
+}
+
 function capBadge(cap) {
   if (!cap) return "";
   return cap.status === "available"
@@ -3270,17 +4219,53 @@ async function renderStudios() {
         <div id="research-result" class="studio-result"></div>
       </section>
 
-      <section class="panel-box" id="studio-flow">
-        <h3>Flow / Agentes ${capBadge(caps.flow)}</h3>
-        <p class="muted small">Fluxo multi-etapa: descreva a tarefa e a
-          Pandora executa as etapas (IA → documento).</p>
+      <section class="panel-box flow-editor-panel" id="studio-flow">
+        <h3>Flow / Agentes — editor visual ${capBadge(caps.flow)}</h3>
+        <p class="muted small">Arraste os nós, ligue a saída de um na
+          entrada do próximo e execute: as conexões definem a ordem das
+          etapas (o número em cada nó). Execução sequencial, sem
+          ramificação: a condição para o fluxo ou pula o próximo nó.
+          Variáveis: <code>{{input}}</code>, <code>{{previous}}</code>,
+          <code>{{steps.N}}</code>.</p>
         ${capReason(caps.flow)}
-        <label class="field">Nome do fluxo
-          <input id="flow-name" maxlength="160" value="Meu fluxo"></label>
-        <label class="field">Tarefa para a IA
-          <textarea id="flow-prompt" rows="2" maxlength="2000"
-            placeholder="Ex.: resuma as ideias de marketing em tópicos"></textarea></label>
-        <button class="btn btn-primary" id="flow-run" type="button">Criar e executar fluxo</button>
+        <div class="fe-toolbar">
+          <label class="field fe-grow">Nome do fluxo
+            <input id="fe-name" maxlength="160" value="Meu fluxo"></label>
+          <label class="field">Agendamento
+            <select id="fe-schedule">
+              <option value="manual">Manual</option>
+              <option value="daily">Diário</option>
+              <option value="weekly">Semanal</option>
+            </select></label>
+          <label class="field fe-grow">Fluxos salvos
+            <select id="fe-saved"><option value="">— nenhum carregado —</option></select></label>
+        </div>
+        <div class="fe-actions">
+          <button class="btn" id="fe-new" type="button">Novo</button>
+          <button class="btn" id="fe-load" type="button">Carregar</button>
+          <button class="btn" id="fe-save" type="button">Salvar</button>
+          <button class="btn btn-danger" id="fe-delete" type="button">Excluir</button>
+          <button class="btn btn-ghost" id="fe-layout" type="button">Organizar</button>
+          <span class="muted small" id="fe-status" role="status"></span>
+        </div>
+        <div class="fe-palette" id="fe-palette" aria-label="Adicionar nó"></div>
+        <div class="fe-canvas-wrap">
+          <div class="fe-canvas" id="fe-canvas">
+            <svg class="fe-edges" id="fe-edges" width="1600" height="900"
+                 aria-hidden="true"></svg>
+          </div>
+        </div>
+        <p class="muted small">Ligar: arraste do ponto de saída (direita do
+          nó) até outro nó, ou toque no ponto e depois no nó de destino.
+          Clique numa conexão ou nó e use Excluir seleção (ou tecla
+          Delete). Setas do teclado movem o nó selecionado.</p>
+        <div id="fe-inspector" class="fe-inspector"></div>
+        <div class="fe-runbar">
+          <label class="field fe-grow">Entrada do fluxo ({{input}})
+            <input id="fe-input" maxlength="8000"
+              placeholder="Ex.: gerar relatório mensal"></label>
+          <button class="btn btn-primary" id="fe-run" type="button">Salvar e executar</button>
+        </div>
         ${jobProgressHtml("flow-progress")}
         <div id="flow-result" class="studio-result"></div>
       </section>
@@ -3349,6 +4334,7 @@ async function renderStudios() {
         <h3>Extensões</h3>
         <p class="muted small">Extensões declarativas com permissões
           aprovadas por você (sem código arbitrário no servidor).</p>
+        <button class="btn btn-primary" id="ext-marketplace" type="button">Abrir Marketplace de agentes e extensões</button>
         <button class="btn" id="ext-example" type="button">Ver manifesto de exemplo</button>
         <button class="btn btn-primary" id="ext-install-example" type="button">Instalar exemplo</button>
         <label class="field">Manifesto JSON (instalar extensão sua)
@@ -3532,36 +4518,516 @@ async function renderStudios() {
       navigate("artifact", { artifactId: data.artifact.id }));
   }));
 
-  $("#flow-run").addEventListener("click", (e) => busy(e.target, async () => {
-    const prompt = $("#flow-prompt").value.trim();
-    if (!prompt) throw new Error("Descreva a tarefa do fluxo.");
-    const flow = await api(`${API}/flows`, {
-      method: "POST",
-      body: JSON.stringify({
-        name: $("#flow-name").value.trim() || "Meu fluxo",
-        definition: {
-          schedule: "manual",
-          nodes: [
-            { id: "ia", type: "ai_prompt", prompt },
-            { id: "doc", type: "document", title: "Resultado do fluxo",
-              template: "{{previous}}" },
-          ],
-        },
-      }),
+  /* ---------- Editor visual de Flow (arrastar e conectar) ----------
+     Nós reais do backend: ai_prompt, document, automation,
+     condition_contains, wait. Conexões (edges) definem a ordem de
+     execução; o backend valida (ciclo/duplicada = 422) e aplica as
+     cotas flow_run/ai_message/automation_run de sempre. */
+  const FE_TYPES = {
+    ai_prompt: { label: "IA / chat", icon: "✦" },
+    document: { label: "Documento", icon: "▤" },
+    automation: { label: "Automação", icon: "⚙" },
+    condition_contains: { label: "Condição", icon: "◇" },
+    wait: { label: "Espera", icon: "◷" },
+  };
+  const FE_MODES = ["flash", "economy", "balanced", "pro", "ultra", "auto"];
+  const fe = { id: null, nodes: [], edges: [], selected: null,
+               selectedEdge: -1, pendingFrom: null, counter: 0,
+               automations: [], availability: {}, dirty: false };
+  const feCanvas = $("#fe-canvas");
+  const feNode = (id) => fe.nodes.find((n) => n.id === id);
+  const feStatus = (msg) => { $("#fe-status").textContent = msg; };
+
+  function feDefaults(type) {
+    const base = { id: `n${++fe.counter}_${Date.now().toString(36)}`,
+                   type, name: FE_TYPES[type].label,
+                   x: 40 + (fe.nodes.length % 4) * 230,
+                   y: 60 + Math.floor(fe.nodes.length / 4) * 150 };
+    if (type === "ai_prompt")
+      return { ...base, prompt: "Responda sobre: {{input}}",
+               mode: "balanced" };
+    if (type === "document")
+      return { ...base, title: "Resultado", template: "{{previous}}" };
+    if (type === "automation")
+      return { ...base,
+               automation_id: fe.automations[0]?.id || null };
+    if (type === "condition_contains")
+      return { ...base, text: "{{previous}}", contains: "sim",
+               case_sensitive: false, on_false: "stop" };
+    return { ...base, seconds: 5 };
+  }
+  function feOrder() {
+    // Mesma ordenação topológica estável do backend.
+    const preds = new Map(fe.nodes.map((n) => [n.id, new Set()]));
+    fe.edges.forEach((e) => preds.get(e.to)?.add(e.from));
+    const done = new Set(), ordered = [], pending = [...fe.nodes];
+    while (pending.length) {
+      const ready = pending.filter((n) =>
+        [...preds.get(n.id)].every((p) => done.has(p)));
+      if (!ready.length) return fe.nodes; // ciclo: backend rejeita
+      ordered.push(ready[0]); done.add(ready[0].id);
+      pending.splice(pending.indexOf(ready[0]), 1);
+    }
+    return ordered;
+  }
+  function feWouldCycle(from, to) {
+    const next = new Map(fe.nodes.map((n) => [n.id, []]));
+    fe.edges.forEach((e) => next.get(e.from)?.push(e.to));
+    const seen = new Set(), stack = [to];
+    while (stack.length) {
+      const cur = stack.pop();
+      if (cur === from) return true;
+      if (seen.has(cur)) continue;
+      seen.add(cur); stack.push(...(next.get(cur) || []));
+    }
+    return false;
+  }
+  function feSummary(node) {
+    if (node.type === "ai_prompt") return node.prompt || "";
+    if (node.type === "document") return node.title || "";
+    if (node.type === "automation") {
+      const a = fe.automations.find((x) => x.id === node.automation_id);
+      return a ? a.name : "escolha uma automação";
+    }
+    if (node.type === "condition_contains")
+      return `contém “${node.contains || ""}”`;
+    return `${node.seconds ?? 0}s`;
+  }
+  function feEdgePath(a, b) {
+    const x1 = a.x + 190, y1 = a.y + 34, x2 = b.x, y2 = b.y + 34;
+    const bend = Math.max(40, Math.abs(x2 - x1) / 2);
+    return `M ${x1} ${y1} C ${x1 + bend} ${y1}, ${x2 - bend} ${y2}, ${x2} ${y2}`;
+  }
+  function feRenderEdges(temp) {
+    const svg = $("#fe-edges");
+    svg.innerHTML = fe.edges.map((e, i) => {
+      const a = feNode(e.from), b = feNode(e.to);
+      if (!a || !b) return "";
+      return `<path class="fe-edge${i === fe.selectedEdge ? " selected" : ""}"
+        data-edge="${i}" d="${feEdgePath(a, b)}"></path>`;
+    }).join("") + (temp
+      ? `<path class="fe-edge temp" d="${temp}"></path>` : "");
+    svg.querySelectorAll("[data-edge]").forEach((p) =>
+      p.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        fe.selectedEdge = Number(p.dataset.edge);
+        fe.selected = null; feRender();
+      }));
+  }
+  function feRender() {
+    feCanvas.querySelectorAll(".fe-node").forEach((el) => el.remove());
+    const order = feOrder();
+    const stepOf = new Map(order.map((n, i) => [n.id, i + 1]));
+    fe.nodes.forEach((node) => {
+      const el = document.createElement("div");
+      el.className = "fe-node" +
+        (node.id === fe.selected ? " selected" : "") +
+        (node.id === fe.pendingFrom ? " pending" : "") +
+        (node.runState ? ` run-${node.runState}` : "");
+      el.dataset.nodeId = node.id;
+      el.tabIndex = 0;
+      el.setAttribute("role", "button");
+      el.setAttribute("aria-label",
+        `Etapa ${stepOf.get(node.id)}: ${node.name}`);
+      el.style.left = node.x + "px"; el.style.top = node.y + "px";
+      el.innerHTML = `
+        <span class="fe-port fe-port-in" title="Entrada"></span>
+        <div class="fe-node-head">
+          <span class="fe-step">${stepOf.get(node.id)}</span>
+          <span class="fe-node-type">${FE_TYPES[node.type].icon}
+            ${esc(FE_TYPES[node.type].label)}</span>
+        </div>
+        <div class="fe-node-name">${esc(node.name)}</div>
+        <div class="fe-node-summary">${esc(feSummary(node).slice(0, 80))}</div>
+        <span class="fe-port fe-port-out" title="Saída: arraste para ligar"></span>`;
+      feCanvas.appendChild(el);
+      feBindNode(el, node);
     });
-    const job = await api(`${API}/flows/${flow.id}/run`, {
-      method: "POST", body: JSON.stringify({ input: "" }),
+    feRenderEdges();
+    feRenderInspector();
+  }
+  function feSelect(id) {
+    fe.selected = id; fe.selectedEdge = -1; feRender();
+    feCanvas.querySelector(`[data-node-id="${id}"]`)?.focus();
+  }
+  function feConnect(from, to) {
+    if (from === to) return toast("Um nó não pode ligar nele mesmo.");
+    if (fe.edges.some((e) => e.from === from && e.to === to))
+      return toast("Essa conexão já existe.");
+    if (feWouldCycle(from, to))
+      return toast("Essa ligação criaria um ciclo; o fluxo é sequencial.");
+    fe.edges.push({ from, to });
+    fe.dirty = true; fe.pendingFrom = null;
+    feStatus("Conexão criada (não salvo).");
+    feRender();
+  }
+  function feBindNode(el, node) {
+    el.addEventListener("click", (ev) => {
+      if (ev.target.classList.contains("fe-port-out")) return;
+      if (fe.pendingFrom && fe.pendingFrom !== node.id) {
+        feConnect(fe.pendingFrom, node.id); return;
+      }
+      feSelect(node.id);
+    });
+    el.addEventListener("keydown", (ev) => {
+      const step = ev.shiftKey ? 20 : 5;
+      const moves = { ArrowLeft: [-step, 0], ArrowRight: [step, 0],
+                      ArrowUp: [0, -step], ArrowDown: [0, step] };
+      if (moves[ev.key]) {
+        ev.preventDefault();
+        node.x = Math.max(0, Math.min(1400, node.x + moves[ev.key][0]));
+        node.y = Math.max(0, Math.min(820, node.y + moves[ev.key][1]));
+        fe.dirty = true; feRender();
+        feCanvas.querySelector(`[data-node-id="${node.id}"]`)?.focus();
+      }
+    });
+    el.addEventListener("pointerdown", (ev) => {
+      if (ev.target.classList.contains("fe-port-out")) {
+        ev.preventDefault(); ev.stopPropagation();
+        feStartConnect(ev, node); return;
+      }
+      if (ev.button !== 0 && ev.pointerType === "mouse") return;
+      const startX = ev.clientX - node.x, startY = ev.clientY - node.y;
+      let moved = false;
+      const move = (e2) => {
+        const nx = Math.max(0, Math.min(1400, e2.clientX - startX));
+        const ny = Math.max(0, Math.min(820, e2.clientY - startY));
+        if (Math.abs(nx - node.x) + Math.abs(ny - node.y) > 2) moved = true;
+        node.x = nx; node.y = ny;
+        el.style.left = nx + "px"; el.style.top = ny + "px";
+        feRenderEdges();
+      };
+      const up = () => {
+        window.removeEventListener("pointermove", move);
+        window.removeEventListener("pointerup", up);
+        if (moved) { fe.dirty = true; feStatus("Posição alterada (não salvo)."); }
+      };
+      window.addEventListener("pointermove", move);
+      window.addEventListener("pointerup", up);
+    });
+  }
+  function feStartConnect(ev, node) {
+    const rect = feCanvas.getBoundingClientRect();
+    const toCanvas = (e2) => ({ x: e2.clientX - rect.left,
+                                y: e2.clientY - rect.top });
+    let dragged = false;
+    const move = (e2) => {
+      dragged = true;
+      const p = toCanvas(e2);
+      feRenderEdges(feEdgePath(node, { x: p.x, y: p.y - 34 }));
+    };
+    const up = (e2) => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      feRenderEdges();
+      const target = document.elementFromPoint(e2.clientX, e2.clientY)
+        ?.closest?.(".fe-node");
+      if (target && target.dataset.nodeId !== node.id) {
+        feConnect(node.id, target.dataset.nodeId);
+      } else if (!dragged) {
+        fe.pendingFrom = fe.pendingFrom === node.id ? null : node.id;
+        feStatus(fe.pendingFrom
+          ? "Agora toque no nó de destino para ligar." : "");
+        feRender();
+      }
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  }
+  function feField(label, inner) {
+    return `<label class="field">${label}${inner}</label>`;
+  }
+  function feRenderInspector() {
+    const box = $("#fe-inspector");
+    const node = feNode(fe.selected);
+    if (fe.selectedEdge >= 0 && fe.edges[fe.selectedEdge]) {
+      const e = fe.edges[fe.selectedEdge];
+      box.innerHTML = `<p class="muted small">Conexão:
+        <strong>${esc(feNode(e.from)?.name || e.from)}</strong> →
+        <strong>${esc(feNode(e.to)?.name || e.to)}</strong></p>
+        <button class="btn btn-danger" id="fe-del-selection"
+          type="button">Excluir conexão</button>`;
+    } else if (!node) {
+      box.innerHTML = `<p class="muted small">Selecione um nó para editar
+        os campos dele, ou adicione um nó na paleta acima.</p>`;
+      return;
+    } else {
+      let fields = feField("Nome da etapa",
+        `<input data-fe="name" maxlength="120" value="${esc(node.name)}">`);
+      if (node.type === "ai_prompt") {
+        fields += feField("Prompt (use {{input}} / {{previous}})",
+          `<textarea data-fe="prompt" rows="3" maxlength="8000">${esc(node.prompt || "")}</textarea>`);
+        fields += feField("Modo da IA",
+          `<select data-fe="mode">${FE_MODES.map((m) =>
+            `<option value="${m}"${m === node.mode ? " selected" : ""}>${m}</option>`).join("")}</select>`);
+      } else if (node.type === "document") {
+        fields += feField("Título do documento",
+          `<input data-fe="title" maxlength="160" value="${esc(node.title || "")}">`);
+        fields += feField("Conteúdo (template)",
+          `<textarea data-fe="template" rows="3" maxlength="50000">${esc(node.template || "")}</textarea>`);
+      } else if (node.type === "automation") {
+        fields += fe.automations.length
+          ? feField("Automação existente",
+              `<select data-fe="automation_id">${fe.automations.map((a) =>
+                `<option value="${a.id}"${a.id === node.automation_id ? " selected" : ""}>${esc(a.name)}</option>`).join("")}</select>`)
+          : `<p class="muted small">Você ainda não tem automações.
+             Crie uma na área de Automações para usar este nó.</p>`;
+      } else if (node.type === "condition_contains") {
+        fields += feField("Texto a testar",
+          `<input data-fe="text" maxlength="8000" value="${esc(node.text || "{{previous}}")}">`);
+        fields += feField("Contém o trecho",
+          `<input data-fe="contains" maxlength="500" value="${esc(node.contains || "")}">`);
+        fields += feField("Se não contiver",
+          `<select data-fe="on_false">
+             <option value="stop"${node.on_false === "stop" ? " selected" : ""}>Parar o fluxo aqui</option>
+             <option value="skip_next"${node.on_false === "skip_next" ? " selected" : ""}>Pular o próximo nó</option>
+           </select>`);
+        fields += `<label class="field fe-check">
+          <input type="checkbox" data-fe="case_sensitive"
+            ${node.case_sensitive ? "checked" : ""}>
+          Diferenciar maiúsculas/minúsculas</label>`;
+      } else if (node.type === "wait") {
+        fields += feField("Esperar (segundos, 0–3600)",
+          `<input data-fe="seconds" type="number" min="0" max="3600"
+             step="any" value="${esc(node.seconds ?? 0)}">`);
+      }
+      box.innerHTML = `<h4>${esc(FE_TYPES[node.type].label)} —
+          ${esc(node.name)}</h4><div class="fe-inspector-grid">${fields}</div>
+        <div class="fe-actions">
+          <button class="btn" id="fe-duplicate" type="button">Duplicar nó</button>
+          <button class="btn btn-danger" id="fe-del-selection"
+            type="button">Excluir nó</button>
+        </div>`;
+      box.querySelectorAll("[data-fe]").forEach((input) =>
+        input.addEventListener("input", () => {
+          const key = input.dataset.fe;
+          node[key] = input.type === "checkbox" ? input.checked
+            : key === "seconds" ? Number(input.value)
+            : key === "automation_id" ? Number(input.value)
+            : input.value;
+          fe.dirty = true;
+          const el = feCanvas.querySelector(
+            `[data-node-id="${node.id}"] .fe-node-summary`);
+          if (el) el.textContent = feSummary(node).slice(0, 80);
+          const nameEl = feCanvas.querySelector(
+            `[data-node-id="${node.id}"] .fe-node-name`);
+          if (nameEl) nameEl.textContent = node.name;
+        }));
+      $("#fe-duplicate")?.addEventListener("click", () => {
+        const copy = JSON.parse(JSON.stringify(node));
+        copy.id = `n${++fe.counter}_${Date.now().toString(36)}`;
+        copy.name = (node.name + " (cópia)").slice(0, 120);
+        copy.x = Math.min(1400, node.x + 40);
+        copy.y = Math.min(820, node.y + 90);
+        delete copy.runState;
+        fe.nodes.push(copy); fe.dirty = true; feSelect(copy.id);
+      });
+    }
+    $("#fe-del-selection")?.addEventListener("click", feDeleteSelection);
+  }
+  function feDeleteSelection() {
+    if (fe.selectedEdge >= 0) {
+      fe.edges.splice(fe.selectedEdge, 1);
+      fe.selectedEdge = -1;
+    } else if (fe.selected) {
+      fe.edges = fe.edges.filter((e) =>
+        e.from !== fe.selected && e.to !== fe.selected);
+      fe.nodes = fe.nodes.filter((n) => n.id !== fe.selected);
+      fe.selected = null;
+    } else return;
+    fe.dirty = true; feStatus("Excluído (não salvo)."); feRender();
+  }
+  feCanvas.addEventListener("click", (ev) => {
+    if (ev.target === feCanvas || ev.target.id === "fe-edges") {
+      fe.selected = null; fe.selectedEdge = -1; fe.pendingFrom = null;
+      feRender();
+    }
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (!document.body.contains(feCanvas)) return;
+    if ((ev.key === "Delete" || ev.key === "Backspace") &&
+        !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || "")) {
+      ev.preventDefault(); feDeleteSelection();
+    }
+  });
+  function feDefinition() {
+    if (!fe.nodes.length)
+      throw new Error("Adicione ao menos um nó ao fluxo.");
+    const bad = fe.nodes.find((n) =>
+      n.type === "automation" && !n.automation_id);
+    if (bad) throw new Error(
+      `A etapa “${bad.name}” precisa de uma automação existente.`);
+    return {
+      schedule: $("#fe-schedule").value,
+      edges: fe.edges.map((e) => ({ from: e.from, to: e.to })),
+      nodes: fe.nodes.map((n) => {
+        const { runState, ...clean } = n;
+        return clean;
+      }),
+    };
+  }
+  async function feSave() {
+    const payload = { name: $("#fe-name").value.trim() || "Meu fluxo",
+                      definition: feDefinition() };
+    const saved = fe.id
+      ? await api(`${API}/flows/${fe.id}`,
+          { method: "PUT", body: JSON.stringify(payload) })
+      : await api(`${API}/flows`,
+          { method: "POST", body: JSON.stringify(payload) });
+    fe.id = saved.id; fe.dirty = false;
+    feApplyDefinition(saved.definition, saved.name);
+    feStatus(`Salvo às ${new Date().toLocaleTimeString("pt-BR")}.`);
+    await feRefreshSaved();
+    $("#fe-saved").value = String(saved.id);
+    return saved;
+  }
+  function feApplyDefinition(definition, name) {
+    if (name) $("#fe-name").value = name;
+    $("#fe-schedule").value = definition.schedule || "manual";
+    fe.nodes = (definition.nodes || []).map((n, i) => ({
+      ...n,
+      id: n.id || `n${i + 1}`,
+      x: typeof n.x === "number" ? n.x : 40 + (i % 4) * 230,
+      y: typeof n.y === "number" ? n.y : 60 + Math.floor(i / 4) * 150,
+    }));
+    fe.edges = (definition.edges || []).filter((e) =>
+      feNode(e.from) && feNode(e.to));
+    if (!fe.edges.length && fe.nodes.length > 1) {
+      // Fluxo antigo sem conexões: mostra a cadeia da ordem salva.
+      fe.edges = fe.nodes.slice(1).map((n, i) =>
+        ({ from: fe.nodes[i].id, to: n.id }));
+    }
+    fe.selected = null; fe.selectedEdge = -1; fe.pendingFrom = null;
+    feRender();
+  }
+  async function feRefreshSaved() {
+    try {
+      const data = await api(`${API}/flows`);
+      const flows = data.flows || [];
+      $("#fe-saved").innerHTML =
+        `<option value="">— ${flows.length} fluxo(s) salvo(s) —</option>` +
+        flows.map((f) => `<option value="${f.id}">${esc(f.name)}</option>`)
+          .join("");
+      if (fe.id) $("#fe-saved").value = String(fe.id);
+    } catch (err) { feStatus(err.message); }
+  }
+  function feNew() {
+    fe.id = null; fe.dirty = false;
+    $("#fe-name").value = "Meu fluxo";
+    const ai = feDefaults("ai_prompt");
+    ai.x = 40; ai.y = 80;
+    const doc = feDefaults("document");
+    doc.x = 320; doc.y = 80;
+    fe.nodes = [ai, doc];
+    fe.edges = [{ from: ai.id, to: doc.id }];
+    fe.selected = ai.id; fe.selectedEdge = -1;
+    feStatus("Novo fluxo (não salvo).");
+    feRender();
+  }
+  $("#fe-new").addEventListener("click", feNew);
+  $("#fe-save").addEventListener("click", (e) =>
+    busy(e.target, async () => { await feSave(); toast("Fluxo salvo."); }));
+  $("#fe-load").addEventListener("click", (e) => busy(e.target, async () => {
+    const id = $("#fe-saved").value;
+    if (!id) throw new Error("Escolha um fluxo salvo para carregar.");
+    const flow = await api(`${API}/flows/${id}`);
+    fe.id = flow.id; fe.dirty = false;
+    feApplyDefinition(flow.definition, flow.name);
+    feStatus(`Carregado: ${flow.name}`);
+  }));
+  $("#fe-delete").addEventListener("click", (e) =>
+    busy(e.target, async () => {
+      const id = fe.id || $("#fe-saved").value;
+      if (!id) throw new Error("Nenhum fluxo salvo selecionado.");
+      if (!confirm("Excluir este fluxo salvo?")) return;
+      await api(`${API}/flows/${id}`, { method: "DELETE" });
+      feNew(); await feRefreshSaved();
+      toast("Fluxo excluído.");
+    }));
+  $("#fe-layout").addEventListener("click", () => {
+    feOrder().forEach((node, i) => {
+      node.x = 40 + (i % 4) * 260;
+      node.y = 60 + Math.floor(i / 4) * 170;
+    });
+    fe.dirty = true; feRender();
+  });
+  $("#fe-run").addEventListener("click", (e) => busy(e.target, async () => {
+    const saved = await feSave();
+    const order = feOrder();
+    order.forEach((n) => { n.runState = null; });
+    feRender();
+    const job = await api(`${API}/flows/${saved.id}/run`, {
+      method: "POST",
+      body: JSON.stringify({ input: $("#fe-input").value }),
     });
     showJobProgress("flow-progress", job);
-    const done = await pollJob(job.poll_url,
-      (j) => showJobProgress("flow-progress", j));
+    const done = await pollJob(job.poll_url, (j) => {
+      showJobProgress("flow-progress", j);
+      const match = /Etapa (\d+)\//.exec(j.stage || "");
+      if (match) {
+        const current = order[Number(match[1]) - 1];
+        order.forEach((n) => {
+          if (n.runState === "running") n.runState = "completed";
+        });
+        if (current) current.runState = "running";
+        feRender();
+      }
+    }).catch((err) => {
+      order.forEach((n) => {
+        if (n.runState === "running") n.runState = "failed";
+      });
+      feRender(); throw err;
+    });
     const steps = done.result?.steps || [];
+    steps.forEach((s, i) => { if (order[i]) order[i].runState = s.status; });
+    feRender();
     $("#flow-result").innerHTML =
-      `<p>Fluxo concluído (${steps.length} etapa(s)).</p>` +
-      steps.map((s) => `<pre class="studio-pre">${esc(
-        String(s.output || s.result || s.status || "").slice(0, 2000))}</pre>`).join("");
+      `<p>Fluxo concluído (${steps.filter((s) =>
+        s.status === "completed").length}/${steps.length} etapa(s) concluídas` +
+      `${done.result?.stopped_reason
+        ? ` — ${esc(done.result.stopped_reason)}` : ""}).</p>` +
+      steps.map((s) => `<p class="muted small">${s.index}. ${esc(s.name)}
+        — ${esc(s.status)}${s.error ? `: ${esc(s.error)}` : ""}</p>` +
+        (s.output ? `<pre class="studio-pre">${esc(
+          String(s.output).slice(0, 2000))}</pre>` : "")).join("");
     toast("Fluxo concluído.");
   }));
+  (async () => {
+    try {
+      const [types, automations] = await Promise.all([
+        api(`${API}/flows/node-types`).catch(() => null),
+        api(`${API}/automations`).catch(() => null),
+      ]);
+      fe.automations = automations?.automations || [];
+      (types?.node_types || []).forEach((t) => {
+        fe.availability[t.type] = t;
+      });
+    } catch { /* paleta usa os tipos reais conhecidos */ }
+    $("#fe-palette").innerHTML = Object.entries(FE_TYPES).map(
+      ([type, meta]) => {
+        const info = fe.availability[type];
+        const off = info && info.available === false;
+        return `<button class="btn btn-sm" type="button" data-fe-add="${type}"
+          ${off ? "disabled" : ""}
+          title="${esc(off ? (info.reason || "Indisponível") :
+            `Adicionar nó ${meta.label}`)}">+ ${meta.icon} ${meta.label}${
+            off ? " (indisponível)" : ""}</button>`;
+      }).join("");
+    document.querySelectorAll("[data-fe-add]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        if (fe.nodes.length >= 50)
+          return toast("Máximo de 50 nós por fluxo.");
+        const node = feDefaults(btn.dataset.feAdd);
+        const last = feOrder().at(-1);
+        fe.nodes.push(node);
+        if (last) fe.edges.push({ from: last.id, to: node.id });
+        fe.dirty = true;
+        feStatus("Nó adicionado e ligado ao fim da cadeia (não salvo).");
+        feSelect(node.id);
+      }));
+    feNew();
+    await feRefreshSaved();
+  })();
 
   const loadPrompts = async () => {
     try {
@@ -3760,6 +5226,7 @@ async function renderStudios() {
     toast("Extensão instalada.");
     loadExtensions();
   };
+  $("#ext-marketplace").addEventListener("click", () => navigate("marketplace"));
   $("#ext-example").addEventListener("click", (e) => busy(e.target, async () => {
     const data = await api(`${API}/extensions/example`);
     $("#ext-manifest").value = JSON.stringify(data.manifest, null, 2);
@@ -3900,7 +5367,8 @@ ${esc(data.otpauth_uri || "")}</pre>
       const data = await api(`${API}/admin/backup/status`);
       $("#quality-result").innerHTML =
         `<p>Chave configurada: <strong>${data.key_configured ? "sim" : "não"}</strong> · ` +
-        `Destino fora da VM: <strong>${data.destination_configured ? esc(data.destination_kind || "sim") : "não configurado"}</strong></p>` +
+        `Destino: <strong>${esc(data.destination_label || data.destination_kind || "VM")}</strong> · ` +
+        `Agendamento: <strong>${esc(data.schedule || "diário")}</strong> · Retenção: <strong>${esc(String(data.retention ?? 14))} cópias</strong></p>` +
         ((data.recent_backups || []).map((b) =>
           `<p class="muted small">${esc(b.name)} · ${esc(String(b.size_bytes))} bytes · ${esc(b.modified_at)}</p>`).join("") ||
           `<p class="muted small">Nenhum backup listado no destino.</p>`);
@@ -4062,6 +5530,109 @@ async function loadExecutablePanel(projectId) {
     }));
 }
 
+/* ---------- Modo visitante: chat direto, limite pequeno ---------- */
+let guestSending = false, guestAbort = null;
+function guestPaint(status) {
+  const box = $("#guest-messages");
+  if (box) {
+    // Visitante: copiar/compartilhar em cada mensagem; gostei, ouvir
+    // e regenerar são da conta (feedback/TTS têm cota por plano).
+    box.innerHTML = (status.messages || []).map((m, i) =>
+      msgHtml(m, { guest: true, key: `g${i}` })).join("");
+    box.scrollTop = box.scrollHeight;
+  }
+  const rem = $("#guest-remaining");
+  if (rem) rem.textContent = status.remaining > 0
+    ? `${status.remaining} de ${status.limit} mensagens de teste restantes` : "";
+  const limitBox = $("#guest-limit-box");
+  if (limitBox) limitBox.hidden = status.remaining > 0;
+  const input = $("#guest-input"), send = $("#guest-send");
+  if (input) input.disabled = status.remaining <= 0;
+  if (send) send.disabled = status.remaining <= 0;
+}
+async function showGuest() {
+  showOnly("#guest-view");
+  try { guestPaint(await api("/api/v1/guest/status")); } catch {}
+  $("#guest-input")?.focus();
+}
+async function guestSend() {
+  if (guestSending) return;
+  const input = $("#guest-input");
+  const text = input.value.trim();
+  if (!text) return;
+  guestSending = true;
+  guestAbort = new AbortController();
+  const guestStop = $("#guest-stop");
+  if (guestStop) guestStop.hidden = false;
+  input.value = "";
+  const box = $("#guest-messages");
+  box.insertAdjacentHTML("beforeend",
+    `<div class="msg user"><div class="msg-role">Você</div><div class="msg-body">${formatMsgContent(text)}</div></div>
+     <div class="msg assistant" id="guest-thinking"><div class="msg-role">Pandora Astra</div><div class="msg-body">Pensando…</div></div>`);
+  box.scrollTop = box.scrollHeight;
+  try {
+    const resp = await fetch("/api/v1/guest/chat/stream", {
+      method: "POST", credentials: "same-origin", signal: guestAbort.signal,
+      headers: { "Content-Type": "application/json", "X-Requested-With": "PandoraAstra" },
+      body: JSON.stringify({ content: text, mode: "balanced" }),
+    });
+    if (!resp.ok) {
+      const data = await resp.json().catch(() => null);
+      const err = new Error(data?.error?.message || `Erro HTTP ${resp.status}`);
+      err.code = data?.error?.error_code;
+      throw err;
+    }
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "", answer = "";
+    const thinking = $("#guest-thinking .msg-body");
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const events = buffer.split("\n\n");
+      buffer = events.pop();
+      for (const block of events) {
+        const dataLine = block.split("\n").find((l) => l.startsWith("data: "));
+        if (!dataLine) continue;
+        const data = JSON.parse(dataLine.slice(6));
+        if (data.sources || data.failures) {
+          const notes = [
+            ...(data.sources || []).map((s) => `Fonte lida: ${s.title} — ${s.final_url}`),
+            ...(data.failures || []).map((f) => `Link não lido: ${f.url} (${f.message})`),
+          ];
+          if (notes.length && thinking && !thinking.parentElement.querySelector(".msg-sources")) {
+            thinking.insertAdjacentHTML("afterend",
+              `<div class="msg-sources">${notes.map((n) => esc(n)).join("<br>")}</div>`);
+          }
+        }
+        if (data.delta) { answer += data.delta; if (thinking) thinking.innerHTML = formatMsgContent(answer); }
+        if (data.error) throw new Error(data.error);
+      }
+      box.scrollTop = box.scrollHeight;
+    }
+  } catch (err) {
+    if (err.name === "AbortError") {
+      toast("Geração interrompida.");
+    } else if (err.code === "guest_limit") {
+      $("#guest-thinking")?.remove();
+      const limitBox = $("#guest-limit-box");
+      if (limitBox) { limitBox.hidden = false; limitBox.scrollIntoView({ behavior: "smooth" }); }
+    } else toast(err.message);
+  } finally {
+    guestSending = false;
+    guestAbort = null;
+    const guestStop = $("#guest-stop");
+    if (guestStop) guestStop.hidden = true;
+    try { guestPaint(await api("/api/v1/guest/status")); } catch {}
+  }
+}
+$("#guest-send")?.addEventListener("click", guestSend);
+$("#guest-stop")?.addEventListener("click", () => guestAbort?.abort());
+$("#guest-input")?.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); guestSend(); }
+});
+
 async function boot() {
   if (location.pathname === "/verificar-email") {
     const token = new URLSearchParams(location.search).get("token") || "";
@@ -4092,7 +5663,8 @@ async function boot() {
     if (path === "/termos" || path === "/privacidade") { showLegal(path.slice(1)); return false; }
     if (path === "/cadastro") showOnly("#register-view");
     else if (path === "/recuperar-senha") showOnly("#recovery-view");
-    else { showOnly("#login-view"); if (path !== "/entrar") history.replaceState(null, "", "/entrar"); }
+    else if (path === "/entrar" || path === "/login") showOnly("#login-view");
+    else { history.replaceState(null, "", "/"); await showGuest(); }
     return false;
   }
   if (location.pathname === "/termos" || location.pathname === "/privacidade") {

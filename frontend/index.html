@@ -9,6 +9,8 @@
 <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="stylesheet" href="/styles.css">
+<link rel="stylesheet" href="/openhands.css">
+<link rel="stylesheet" href="/voice-mode.css">
 </head>
 <body>
 <div id="app">
@@ -33,9 +35,11 @@
         <p id="login-ok" class="form-ok" role="status" hidden></p>
         <button id="login-submit" class="btn btn-primary btn-block" type="submit">Entrar</button>
       </form>
+      <p class="muted small">ou</p>
+      <a class="btn btn-block" href="/api/v1/auth/google/start">Continuar com Google</a>
       <p class="muted small">Ainda não tem conta? <a href="/cadastro">Cadastre-se</a></p>
       <p class="muted small"><a href="/recuperar-senha">Esqueci minha senha</a></p>
-      <p class="muted small">Suporte: <a href="mailto:usaesuporte@gmail.com">usaesuporte@gmail.com</a> · <a href="/termos">Termos</a> · <a href="/privacidade">Privacidade</a></p>
+      <p class="muted small">Suporte: <a href="mailto:usaesuporte@gmail.com">usaesuporte@gmail.com</a> · <a href="/termos">Termos</a> · <a href="/privacidade">Privacidade</a> · <a href="/baixar">Baixar para Windows</a></p>
       <p class="muted small"><button class="footer-link" data-feedback type="button">Reclamações e Sugestões</button></p>
     </div>
   </section>
@@ -63,10 +67,24 @@
         <label class="terms-check"><input id="register-accept-terms" type="checkbox" required>
           <span>Li e aceito os <a href="/termos" target="_blank" rel="noopener">Termos de Uso</a> e a
           <a href="/privacidade" target="_blank" rel="noopener">Política de Privacidade</a>.</span></label>
+        <label class="terms-check"><input id="register-marketing-optin" type="checkbox">
+          Quero receber novidades e ofertas da Pandora Astra por e-mail (opcional, descadastro a qualquer momento)</label>
+        <label>Meu maior interesse
+          <select id="register-marketing-interest">
+            <option value="geral">Tudo um pouco</option>
+            <option value="jogo3d">Criar jogo 3D</option>
+            <option value="programacao">Programação e sistemas</option>
+            <option value="video">Vídeo e imagem</option>
+            <option value="automacao">Automação</option>
+            <option value="planos">Planos e preços</option>
+          </select></label>
         <p id="register-error" class="form-error" role="alert" hidden></p>
         <p id="register-ok" class="form-ok" role="status" hidden></p>
         <button id="register-submit" class="btn btn-primary btn-block" type="submit">Criar conta</button>
       </form>
+      <p class="muted small">ou</p>
+      <a class="btn btn-block" href="/api/v1/auth/google/start">Criar conta com Google</a>
+      <p class="muted small">Ao continuar com Google, você aceita os <a href="/termos">Termos</a> e a <a href="/privacidade">Privacidade</a>.</p>
       <p class="muted small">Já tem conta? <a href="/entrar">Entrar</a></p>
       <p class="muted small">Suporte: <a href="mailto:usaesuporte@gmail.com">usaesuporte@gmail.com</a></p>
     </div>
@@ -117,6 +135,52 @@
     </div>
   </section>
 
+  <!-- Modo visitante: chat direto na tela inicial, sem cadastro -->
+  <section id="guest-view" class="guest-view" hidden>
+    <header class="guest-topbar">
+      <span class="guest-brand"><img src="/assets/logo.svg" alt="" class="logo-img">
+        Pandora <strong>Astra</strong></span>
+      <span class="spacer"></span>
+      <span id="guest-remaining" class="muted small"></span>
+      <a class="btn btn-ghost" href="/entrar">Entrar</a>
+      <a class="btn btn-primary" href="/cadastro">Criar conta grátis</a>
+    </header>
+    <main class="guest-main">
+      <section class="hero">
+        <img src="/assets/logo.svg" alt="">
+        <h1>O que vamos criar hoje?</h1>
+        <p class="muted">Teste agora, sem cadastro: você tem 5 mensagens gratuitas
+          para conhecer a Pandora Astra. Para projetos, arquivos, jogos e
+          downloads, crie sua conta grátis.</p>
+      </section>
+      <div class="messages guest-messages" id="guest-messages"></div>
+      <div id="guest-limit-box" class="banner guest-limit" hidden>
+        <strong>Você aproveitou suas 5 mensagens de teste.</strong>
+        <p>Faça seu cadastro grátis para continuar criando — sua conversa
+          vem junto com você. No plano Free você ganha 5 mensagens por dia,
+          projetos e todos os estúdios.</p>
+        <p class="row-actions">
+          <a class="btn btn-primary" href="/cadastro">Criar conta grátis</a>
+          <a class="btn" href="/entrar">Já tenho conta · Entrar</a>
+        </p>
+      </div>
+      <div class="composer guest-composer">
+        <textarea id="guest-input" rows="2" maxlength="4000"
+          placeholder="Descreva o que você quer criar..."></textarea>
+        <div class="composer-bar">
+          <span class="muted small">Modo visitante · até Balanced</span>
+          <span class="spacer"></span>
+          <button id="guest-stop" class="btn btn-sm" type="button" hidden
+            aria-label="Parar a geração da resposta">■ Parar</button>
+          <button id="guest-send" class="btn btn-primary" type="button">Enviar</button>
+        </div>
+      </div>
+      <p class="muted small guest-foot">Ao usar o modo visitante você concorda com os
+        <a href="/termos">Termos de Uso</a> e a <a href="/privacidade">Privacidade</a>.
+        Suporte: <a href="mailto:usaesuporte@gmail.com">usaesuporte@gmail.com</a></p>
+    </main>
+  </section>
+
   <!-- Termos / Privacidade (públicos) -->
   <section id="legal-view" class="legal-view" hidden>
     <article id="legal-content" class="legal-card"></article>
@@ -135,14 +199,17 @@
         <button class="nav-item" data-view="home" type="button"><span class="nav-icon">⌂</span><span class="nav-label">Início</span></button>
         <button class="nav-item" data-view="conversations" type="button"><span class="nav-icon">◐</span><span class="nav-label">Conversas</span></button>
         <button class="nav-item nav-item-code" data-view="code" type="button"><span class="nav-icon" aria-hidden="true">&lt;/&gt;</span><span class="nav-label">Programação</span></button>
+        <button class="nav-item nav-item-openhands" data-view="openhands" type="button" title="OpenHands: sessões de programação com chat, arquivos, preview e executável"><span class="nav-icon nav-icon-openhands" aria-hidden="true">⬢</span><span class="nav-label">OpenHands</span></button>
         <button id="nav-game3d" class="nav-item nav-item-game3d" type="button" title="Criar um jogo 3D jogável no navegador"><span class="nav-icon nav-icon-3d" aria-hidden="true">3D</span><span class="nav-label">Criar jogo 3D</span></button>
         <button class="nav-item" data-view="projects" type="button"><span class="nav-icon">▦</span><span class="nav-label">Projetos</span></button>
         <button class="nav-item" data-view="artifacts" type="button"><span class="nav-icon">✦</span><span class="nav-label">Artefatos</span></button>
         <button class="nav-item" data-view="studios" type="button"><span class="nav-icon">✧</span><span class="nav-label">Estúdios</span></button>
+        <button class="nav-item" data-view="marketplace" type="button"><span class="nav-icon">◈</span><span class="nav-label">Marketplace</span></button>
         <button class="nav-item" data-view="notifications" type="button"><span class="nav-icon">🔔</span><span class="nav-label">Notificações</span><span class="notif-badge" hidden>0</span></button>
         <button class="nav-item" data-view="tasks" type="button"><span class="nav-icon">☰</span><span class="nav-label">Tarefas</span></button>
         <button class="nav-item" data-view="usage" type="button"><span class="nav-icon">◔</span><span class="nav-label">Consumo</span></button>
         <button class="nav-item" data-view="plans" type="button"><span class="nav-icon">◆</span><span class="nav-label">Planos</span></button>
+        <a id="nav-download-windows" class="nav-item nav-item-download" href="/baixar" title="Baixar o aplicativo Pandora Astra para Windows"><span class="nav-icon" aria-hidden="true">⬇</span><span class="nav-label">Baixar para Windows</span></a>
         <button class="nav-item" data-view="profile" type="button"><span class="nav-icon">◉</span><span class="nav-label">Meu perfil</span></button>
         <button class="nav-item" data-view="settings" type="button"><span class="nav-icon">⚙</span><span class="nav-label">Configurações</span></button>
         <button id="nav-admin" class="nav-item nav-item-admin" data-view="admin" type="button" hidden><span class="nav-icon">♛</span><span class="nav-label">Admin</span></button>
@@ -188,6 +255,7 @@
         <button data-view="conversations" type="button"><span>◐</span>Conversas</button>
         <button id="bottom-create" class="bottom-create" type="button" aria-label="Criar"><span>+</span>Criar</button>
         <button data-view="code" type="button"><span aria-hidden="true">&lt;/&gt;</span>Código</button>
+        <button data-view="openhands" type="button" title="OpenHands"><span aria-hidden="true">⬢</span>OpenHands</button>
         <button id="bottom-game3d" class="bottom-game3d" type="button" title="Criar um jogo 3D jogável no navegador"><span class="nav-icon-3d" aria-hidden="true">3D</span>Jogo 3D</button>
         <button data-view="projects" type="button"><span>▦</span>Projetos</button>
       </nav>
@@ -197,6 +265,8 @@
   <div id="toast" class="toast" role="status" hidden></div>
 </div>
 <script src="/app.js"></script>
+<script src="/openhands.js"></script>
+<script src="/voice-mode.js"></script>
 <script src="/assets/command-palette.js"></script>
 </body>
 </html>

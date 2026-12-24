@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from .. import db
 from ..deps import current_user, get_settings, workspace_of
 from ..security import now_iso
+from ..services import governor
 from ..services import research as research_service
 from ..services.quotas import (QuotaExceeded, check_storage_quota,
                                record_usage, reserve_daily_kind,
@@ -85,8 +86,11 @@ def search(payload: SearchIn, request: Request):
     sources = _sources(payload.sources)
     _charge(request, user, "search")
     try:
-        return research_service.search(
-            user["id"], payload.query, sources, payload.limit)
+        with governor.slot("indexing", get_settings(request).data_dir,
+                           timeout=15, caller="research_search",
+                           ceiling=4):
+            return research_service.search(
+                user["id"], payload.query, sources, payload.limit)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -111,8 +115,11 @@ def report(payload: ReportIn, request: Request):
     sources = _sources(payload.sources)
     _charge(request, user, "report")
     try:
-        title, markdown, found = research_service.build_report(
-            user["id"], payload.query, sources, payload.title)
+        with governor.slot("indexing", get_settings(request).data_dir,
+                           timeout=30, caller="research_report",
+                           ceiling=4):
+            title, markdown, found = research_service.build_report(
+                user["id"], payload.query, sources, payload.title)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     artifact = None

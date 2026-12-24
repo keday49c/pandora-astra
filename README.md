@@ -39,6 +39,42 @@ v0.3 Creator está **em construção** (ainda não pronto). Estado detalhado em
 - Tema escuro/claro persistido, sidebar recolhível, mobile com navegação inferior
   (Início/Conversas/Criar/Projetos/Perfil), sem rolagem horizontal.
 
+## Observabilidade, governor e alertas externos
+
+- **Governor** (`app/services/governor.py`): mede CPU/RAM/GPU/disco/filas
+  reais e organiza os trabalhos pesados em filas adaptativas por tipo
+  (chat/documents/media/render/indexing), com teto próprio por chamador
+  quando já existia (Builder 6, vídeo 3, transcrição 2 etc.). Chamadores
+  reais: chat/IA (`services/ai.py`), Builder, imagem SDXL, vídeo/TTS/
+  transcrição, build de executável, música, Office, design, Estúdio 3D,
+  pesquisa e Quality. Sem trava global: timeout de slot não bloqueia o
+  trabalho (fica contabilizado em `slot_timeouts`) e as cotas por
+  usuário/plano continuam aplicadas separadamente no backend.
+- **Observabilidade** (`app/services/observability.py`): logs JSON
+  sanitizados, métricas/latências/erros recentes em memória do processo,
+  visíveis no Painel Admin (Visão geral/Sistema) e em
+  `GET /api/v1/admin/observability`. `GET /api/v1/admin/health/detailed`
+  (somente OWNER) detalha banco, disco, filas, governor, e-mail, IA,
+  billing, manutenção e alertas — sem segredos. `/health/live` e
+  `/health/ready` seguem públicos e mínimos.
+- **Alertas externos** (`app/services/alerts.py`): erro repetido, job
+  falhando (registrado em `jobs.finish_job`), jobs falhando repetidos,
+  disco baixo, VRAM da GPU no teto e RAM crítica viram registro em
+  `system_alerts` (deduplicado por causa, cooldown de e-mail de 1h) e,
+  em severidade alta/crítica, e-mail para **usaesuporte@gmail.com** pela
+  rota Azure Email existente (identidade gerenciada; nenhum segredo no
+  corpo). Status honesto por alerta: `pending`/`sent`/`failed`/
+  `not_configured`/`not_required`. O agendador avalia a cada minuto;
+  o OWNER também pode usar `POST /api/v1/admin/alerts/check`,
+  `GET /api/v1/admin/alerts` e resolver em
+  `POST /api/v1/admin/alerts/{id}/resolve`.
+- **Ledger de custos**: os tokens gravados são reais (usage do
+  provedor). O preço oficial do GPT-6.3 Astra ainda não foi publicado,
+  portanto **nenhum custo monetário é calculado**: API/Admin/UI mostram
+  `not_estimated_no_official_price` com valor nulo. Qualquer conversão
+  tokens→dinheiro seria apenas uma estimativa sem base oficial e não é
+  apresentada como custo.
+
 ## Como rodar
 
 Linux/macOS (teste local):

@@ -47,6 +47,11 @@ def _ledger(kind):
         "SELECT * FROM usage_ledger WHERE kind = ? ORDER BY id", (kind,))
 
 
+requires_ffmpeg = pytest.mark.skipif(
+    media_service.find_ffmpeg() is None or media_service.find_font() is None,
+    reason="sem ffmpeg/fonte nesta máquina: vídeo responde 503 honesto")
+
+
 def _real_wav_bytes(seconds=0.25, rate=22050):
     buffer = io.BytesIO()
     with wave.open(buffer, "wb") as wav:
@@ -118,6 +123,41 @@ def test_transcribe_503_sem_whisper_e_reembolso(media_client, monkeypatch):
     assert len(_ledger("media_transcribe_refund")) == 1
 
 
+def test_whisper_descoberta_toolchain_e_env_explicito(tmp_path, monkeypatch):
+    """Toolchain portátil é descoberta sem env; env explícito quebrado
+    continua indisponível honesto (não cai para outro binário)."""
+    binary = tmp_path / "whisper-cli.exe"
+    model = tmp_path / "ggml-small-q5_1.bin"
+    binary.write_bytes(b"MZ")
+    model.write_bytes(b"ggml")
+    monkeypatch.delenv("PANDORA_WHISPER_PATH", raising=False)
+    monkeypatch.delenv("PANDORA_WHISPER_MODEL", raising=False)
+    monkeypatch.setattr(media_service, "_KNOWN_WHISPER_BINARIES",
+                        (str(binary),))
+    monkeypatch.setattr(media_service, "_KNOWN_WHISPER_MODELS",
+                        (str(model),))
+    assert media_service._whisper_cpp() == (str(binary), str(model))
+    assert media_service.transcribe_provider()[0] == "whisper_cpp"
+    monkeypatch.setenv("PANDORA_WHISPER_PATH", "/nao/existe/whisper-cli")
+    assert media_service._whisper_cpp() is None
+
+
+@requires_ffmpeg
+def test_wav_fora_de_16k_e_convertido(tmp_path):
+    """WAV 22050 Hz (ex.: TTS SAPI) não vai direto ao whisper.cpp."""
+    source = tmp_path / "audio.wav"
+    source.write_bytes(_real_wav_bytes(rate=22050))
+    converted = media_service._to_wav_16k(source, tmp_path / "audio16k.wav")
+    assert converted != source
+    with wave.open(str(converted), "rb") as wav:
+        assert wav.getframerate() == 16000
+        assert wav.getnchannels() == 1
+    source16 = tmp_path / "audio16.wav"
+    source16.write_bytes(_real_wav_bytes(rate=16000))
+    assert media_service._to_wav_16k(
+        source16, tmp_path / "out.wav") == source16
+
+
 def test_transcribe_sucesso_com_duble_rotulado(media_client, monkeypatch):
     """DUBLÊ: whisper ausente aqui; prova rota/artefato/ledger."""
     monkeypatch.setattr(
@@ -138,11 +178,6 @@ def test_transcribe_sucesso_com_duble_rotulado(media_client, monkeypatch):
 # ---------------------------------------------------------------------------
 # Vídeo real com ffmpeg
 # ---------------------------------------------------------------------------
-
-requires_ffmpeg = pytest.mark.skipif(
-    media_service.find_ffmpeg() is None or media_service.find_font() is None,
-    reason="sem ffmpeg/fonte nesta máquina: vídeo responde 503 honesto")
-
 
 @requires_ffmpeg
 def test_video_slideshow_real_com_legendas(media_client):
@@ -202,6 +237,10 @@ def test_video_narracao_sem_tts_falha_e_reembolsa(media_client, monkeypatch):
     assert done["status"] == "failed"
     assert "TTS" in (done["error"] or "") or "speechSynthesis" in (
         done["error"] or "")
+    # O reembolso é gravado logo após o status terminal: aguarda o ledger.
+    deadline = time.time() + 10
+    while time.time() < deadline and len(_ledger("media_video_refund")) != 1:
+        time.sleep(0.05)
     assert len(_ledger("media_video_refund")) == 1
 
 

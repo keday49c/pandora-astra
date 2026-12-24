@@ -15,8 +15,8 @@ def test_perfil_completo(client, monkeypatch):
     register(client)
     p = client.get("/api/v1/profile")
     assert p.status_code == 200, p.text
-    assert p.json()["plan"]["id"] == "free"
-    assert p.json()["usage"]["ai_daily_limit"] == 5
+    assert p.json()["plan"]["id"] == "business"  # OWNER entitlement
+    assert p.json()["usage"]["ai_daily_limit"] == 3000
     assert p.json()["sessions"][0]["current"] is True
 
     resp = client.patch("/api/v1/profile", json={

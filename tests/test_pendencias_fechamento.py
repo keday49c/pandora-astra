@@ -73,9 +73,13 @@ def test_reserva_de_cota_atomica_sob_concorrencia(owner, tmp_path):
 
 
 def test_exportacao_office_respeita_cota_do_plano(owner):
-    user = db.query_one("SELECT * FROM users ORDER BY id LIMIT 1")
+    # Usuário comum Free (OWNER tem cota Business desde 2026-12-24).
+    owner.post("/api/v1/auth/logout")
+    register(owner, email="comum@exemplo.com", name="Comum")
+    user = db.query_one("SELECT * FROM users WHERE email=?",
+                        ("comum@exemplo.com",))
     workspace_id = db.query_one(
-        "SELECT id FROM workspaces ORDER BY id LIMIT 1")["id"]
+        "SELECT id FROM workspaces WHERE owner_id=?", (user["id"],))["id"]
     # Free: 5/dia x multiplicador 10 = 50 exportações Office/dia.
     for _ in range(50):
         record_usage(user["id"], workspace_id, "office_export", 1, {})

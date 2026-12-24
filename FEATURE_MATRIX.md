@@ -30,15 +30,16 @@ David pendente. Estado detalhado em STATUS.md/PROJECT_STATE.md.
 | F21 | Creator | Artefatos/checkpoints/anexos/memória/modos/usage | P0 | pronto (v0.3+) | F07/F08 | sim |
 | F22 | Builder | Site/código/jogo 2D/3D/documento assíncrono + preview + ZIP | P0 | pronto | F21 | sim |
 | F23 | Visual | Gerar imagem SDXL local (fila, PNG) | P1 | ligado v0.6; available conforme modelo/torch na VM | GPU VM | sim |
-| F24 | Media | Vídeo MP4 ffmpeg + voz WAV; transcrição | P1 | vídeo/voz ligados; transcrição unavailable até whisper | ffmpeg/SAPI | sim |
+| F24 | Media | Vídeo MP4 ffmpeg + voz WAV; transcrição | P1 | vídeo/voz/transcrição ligados e provados em produção 2026-12-23 (whisper.cpp small-q5_1 local) | ffmpeg/SAPI/whisper.cpp | sim |
 | F25 | Design/3D | Canvas/brand kit, Estúdio 3D GLTF/OBJ, música procedural | P1 | ligado v0.6 | Pillow | sim |
 | F26 | Automation | Flow/Agentes + automações agendadas | P1 | ligado v0.6 | F08 | sim |
 | F27 | Office/Pesquisa | Export DOCX/XLSX/PPTX/PDF/CSV, prompts, pesquisa documental | P1 | ligado v0.6 | — | sim |
-| F28 | Executável | Windows .exe / Android .apk / macOS .app | P1 | ligado v0.6; macOS unavailable sem Mac, APK conforme toolchain | PyInstaller/SDK | sim |
+| F28 | Executável | Windows .exe / Android .apk / macOS .app | P1 | ligado v0.6; APK provado em produção 2026-12-23 (JDK17+SDK34 na toolchain); macOS unavailable sem Mac | PyInstaller/SDK | sim |
 | F29 | Produto | Notificações + PWA (manifest/SW/offline) | P1 | ligado v0.6 | — | sim |
 | F30 | Plataforma | Multi-workspace + command palette Ctrl+K | P1 | ligado v0.6 | — | sim |
 | F31 | Plataforma | IA local (endpoint do usuário) + extensões declarativas | P1 | ligado v0.6 | servidor do usuário | sim |
 | F32 | Segurança | MFA TOTP OWNER + verificação de e-mail | P0 | ligado v0.6; ativação é do David | chave env VM | sim |
 | F33 | Ops | Backup criptografado + restore testado | P0 | ligado; agendado só com chave+destino fora da VM | chave/destino | sim |
 | F34 | Qualidade | Quality Engine + melhoria automática (§73, plano priorizado) + Performance Lab + observabilidade com alertas internos (OWNER) | P1 | ligado v0.6.1, UI nos Estúdios | — | sim |
-| F35 | Fila | Whisper na VM, APK toolchain, editor visual de flows, marketplace público de extensões, alertas externos, instalador | P2 | pendente com etapa (STATUS.md); depende de VM/Mac/decisão do David | — | — |
+| F35 | Fila | Editor visual de flows, marketplace de extensões (13 itens), alertas/observabilidade, instalador Windows (/baixar) | P2 | ligado v0.7.0 em produção 2026-12-23; ZIP instalável (sem Inno na VM), sem assinatura | — | sim |
+| F36 | Fila | Alertas externos (e-mail/webhook), .app macOS (exige Mac), assinatura de código do instalador | P2 | pendente com etapa; whisper/APK concluídos 2026-12-23 | Mac/certificado | — |

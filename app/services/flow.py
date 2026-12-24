@@ -27,6 +27,14 @@ Variável desconhecida fica literal no texto (visível, não some).
 Persistência sem mudar o schema: definição = artefato ``type='flow'``
 com JSON em ``content``; execução = job ``kind='flow_run'`` com o
 resultado completo (etapas) em ``result``.
+
+Editor visual: cada nó pode trazer ``id`` estável e posição ``x``/``y``
+no canvas, e a definição pode trazer ``edges`` ([{from, to}] por id).
+As conexões são reais, não decorativas: definem a ordem de execução
+(ordenação topológica estável; ciclo é rejeitado na validação). Sem
+``edges`` (fluxos antigos), vale a ordem da lista ``nodes``. Não há
+ramificação verdadeiro/falso nem execução paralela: o motor continua
+sequencial e a condição só para o fluxo ou pula o próximo nó.
 """
 from __future__ import annotations
 
@@ -49,10 +57,83 @@ SCHEDULES = ("manual", "daily", "weekly")
 MAX_NODES = 50
 MAX_WAIT_SECONDS = 3600
 OUTPUT_PREVIEW_CHARS = 4000
+MAX_CANVAS_COORD = 10000
+_NODE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
 class FlowError(Exception):
     """Erro real de validação/execução do fluxo."""
+
+
+def _canvas_coord(node: dict, key: str, index: int) -> float | None:
+    value = node.get(key)
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or not 0 <= float(value) <= MAX_CANVAS_COORD:
+        raise FlowError(
+            f"Nó {index}: '{key}' deve ser número entre 0 e "
+            f"{MAX_CANVAS_COORD} (posição no editor visual).")
+    return round(float(value), 1)
+
+
+def _validate_edges(raw_edges, node_ids: list[str]) -> list[dict]:
+    """Valida conexões do editor; ids existentes, sem auto/duplicada."""
+    if raw_edges is None:
+        return []
+    if not isinstance(raw_edges, list):
+        raise FlowError("'edges' deve ser uma lista de conexões "
+                        "{from, to}.")
+    if len(raw_edges) > MAX_NODES * 4:
+        raise FlowError(f"Máximo de {MAX_NODES * 4} conexões por fluxo.")
+    known = set(node_ids)
+    edges, seen = [], set()
+    for position, edge in enumerate(raw_edges, start=1):
+        if not isinstance(edge, dict):
+            raise FlowError(f"Conexão {position} deve ser um objeto "
+                            "{from, to}.")
+        source, target = edge.get("from"), edge.get("to")
+        if source not in known or target not in known:
+            raise FlowError(
+                f"Conexão {position}: 'from'/'to' devem ser ids de "
+                "nós existentes no fluxo.")
+        if source == target:
+            raise FlowError(
+                f"Conexão {position}: um nó não pode ligar nele mesmo.")
+        if (source, target) in seen:
+            raise FlowError(f"Conexão {position}: duplicada "
+                            f"({source} → {target}).")
+        seen.add((source, target))
+        edges.append({"from": source, "to": target})
+    return edges
+
+
+def order_nodes(nodes: list[dict], edges: list[dict]) -> list[dict]:
+    """Ordem de execução: topológica estável pelas conexões.
+
+    Sem conexões, mantém a ordem da lista. Com conexões, um nó só
+    entra depois de todos os seus antecessores; empate resolve pela
+    ordem original da lista (nós soltos mantêm a posição relativa).
+    Ciclo → FlowError (o motor sequencial não executa ciclo).
+    """
+    if not edges:
+        return list(nodes)
+    predecessors = {node["id"]: set() for node in nodes}
+    for edge in edges:
+        predecessors[edge["to"]].add(edge["from"])
+    ordered, done, pending = [], set(), list(nodes)
+    while pending:
+        ready = [node for node in pending
+                 if predecessors[node["id"]] <= done]
+        if not ready:
+            raise FlowError(
+                "As conexões formam um ciclo; remova a ligação que "
+                "volta para uma etapa anterior.")
+        node = ready[0]
+        ordered.append(node)
+        done.add(node["id"])
+        pending.remove(node)
+    return ordered
 
 
 def validate_definition(definition) -> dict:
@@ -68,7 +149,12 @@ def validate_definition(definition) -> dict:
     if schedule not in SCHEDULES:
         raise FlowError(f"schedule inválido: {schedule!r} "
                         f"(use {', '.join(SCHEDULES)}).")
+    # Ids do editor: estáveis e únicos; ausentes ganham n<posição>
+    # sem colidir com os informados (fluxos antigos seguem válidos).
+    provided_ids = [str(node.get("id")) for node in nodes
+                    if isinstance(node, dict) and node.get("id")]
     normalized = []
+    used_ids: set[str] = set()
     for index, node in enumerate(nodes, start=1):
         if not isinstance(node, dict):
             raise FlowError(f"Nó {index} deve ser um objeto.")
@@ -77,8 +163,27 @@ def validate_definition(definition) -> dict:
             raise FlowError(
                 f"Nó {index}: type inválido {kind!r} "
                 f"(use {', '.join(NODE_TYPES)}).")
-        clean = {"type": kind,
+        node_id = node.get("id")
+        if node_id is None or node_id == "":
+            candidate = f"n{index}"
+            suffix = 1
+            while candidate in used_ids or candidate in provided_ids:
+                suffix += 1
+                candidate = f"n{index}_{suffix}"
+            node_id = candidate
+        elif not isinstance(node_id, str) or not _NODE_ID_RE.match(node_id):
+            raise FlowError(
+                f"Nó {index}: 'id' deve ter 1–64 caracteres "
+                "(letras, números, '-' ou '_').")
+        if node_id in used_ids:
+            raise FlowError(f"Nó {index}: 'id' duplicado {node_id!r}.")
+        used_ids.add(node_id)
+        clean = {"id": node_id, "type": kind,
                  "name": str(node.get("name") or f"Etapa {index}")[:120]}
+        for axis in ("x", "y"):
+            coord = _canvas_coord(node, axis, index)
+            if coord is not None:
+                clean[axis] = coord
         if kind == "ai_prompt":
             prompt = str(node.get("prompt") or "").strip()
             if not prompt:
@@ -97,7 +202,9 @@ def validate_definition(definition) -> dict:
             clean["template"] = template[:50000]
         elif kind == "automation":
             automation_id = node.get("automation_id")
-            if not isinstance(automation_id, int) or automation_id < 1:
+            if isinstance(automation_id, bool) \
+                    or not isinstance(automation_id, int) \
+                    or automation_id < 1:
                 raise FlowError(
                     f"Nó {index} (automation): 'automation_id' deve ser "
                     "o id numérico de uma automação sua.")
@@ -124,8 +231,13 @@ def validate_definition(definition) -> dict:
                     f"{MAX_WAIT_SECONDS}.")
             clean["seconds"] = float(seconds)
         normalized.append(clean)
+    edges = _validate_edges(definition.get("edges"),
+                            [node["id"] for node in normalized])
+    # Nós gravados já na ordem de execução definida pelas conexões:
+    # {{steps.N}}, etapas do job e selos do editor falam a mesma ordem.
     return {
-        "nodes": normalized,
+        "nodes": order_nodes(normalized, edges),
+        "edges": edges,
         "schedule": schedule,
         "next_run_at": definition.get("next_run_at"),
         "last_run_at": definition.get("last_run_at"),

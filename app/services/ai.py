@@ -7,6 +7,7 @@ Sem configuração, nada é simulado: o chamador recebe ProviderNotConfigured.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from collections.abc import AsyncIterator
@@ -14,6 +15,7 @@ from collections.abc import AsyncIterator
 import httpx
 
 from ..config import Settings
+from . import governor
 
 IMDS_TOKEN_URL = (
     "http://169.254.169.254/metadata/identity/oauth2/token"
@@ -232,7 +234,8 @@ def build_payload(settings: Settings, history: list[dict], *,
 
 async def complete_chat(settings: Settings, history: list[dict], *,
                         mode: str = DEFAULT_MODE,
-                        reasoning_effort: str | None = None
+                        reasoning_effort: str | None = None,
+                        governor_caller: str = "ai_complete"
                         ) -> tuple[str, dict | None]:
     """Resposta completa (sem streaming) reusando o mesmo adaptador.
 
@@ -247,7 +250,8 @@ async def complete_chat(settings: Settings, history: list[dict], *,
 
     async for delta in stream_chat(settings, history, mode=mode,
                                    reasoning_effort=reasoning_effort,
-                                   on_usage=_on_usage):
+                                   on_usage=_on_usage,
+                                   governor_caller=governor_caller):
         parts.append(delta)
     return "".join(parts), usage_box["usage"]
 
@@ -259,6 +263,7 @@ async def stream_chat(
     mode: str = DEFAULT_MODE,
     reasoning_effort: str | None = None,
     on_usage=None,
+    governor_caller: str = "chat_stream",
 ) -> AsyncIterator[str]:
     """Gera fragmentos de texto da resposta (deltas) via Responses API.
 
@@ -270,38 +275,47 @@ async def stream_chat(
     payload = build_payload(settings, history, mode=mode,
                             reasoning_effort=reasoning_effort)
     usage: dict | None = None
-    async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=15.0)) as client:
-        headers = await _auth_headers(settings, client)
-        headers["Content-Type"] = "application/json"
-        try:
-            async with client.stream(
-                "POST", _responses_url(settings), json=payload, headers=headers
-            ) as resp:
-                if resp.status_code >= 400:
-                    body = (await resp.aread()).decode("utf-8", "replace")[:500]
-                    raise ProviderError(
-                        f"Azure OpenAI respondeu HTTP {resp.status_code}: {body}"
-                    )
-                async for line in resp.aiter_lines():
-                    if not line.startswith("data:"):
-                        continue
-                    data = line[5:].strip()
-                    if not data or data == "[DONE]":
-                        continue
-                    try:
-                        event = json.loads(data)
-                    except ValueError:
-                        continue
-                    if event.get("type") == "response.output_text.delta":
-                        delta = event.get("delta", "")
-                        if delta:
-                            yield delta
-                    elif event.get("type") == "response.completed":
-                        usage = _extract_usage(event)
-                    elif event.get("type") in ("error", "response.failed"):
-                        raise ProviderError(f"Erro do provedor de IA: {data[:500]}")
-        except httpx.HTTPError as exc:
-            raise ProviderError(f"Falha de rede ao chamar a Azure OpenAI: {exc}") from exc
+    # Governor: fila adaptativa do interativo (P1). Timeout curto e sem
+    # trava: se não houver slot, a chamada segue e o timeout é contado.
+    acquired = await asyncio.to_thread(
+        governor.acquire_slot, "chat", settings.data_dir, 10.0,
+        caller=governor_caller)
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=15.0)) as client:
+            headers = await _auth_headers(settings, client)
+            headers["Content-Type"] = "application/json"
+            try:
+                async with client.stream(
+                    "POST", _responses_url(settings), json=payload, headers=headers
+                ) as resp:
+                    if resp.status_code >= 400:
+                        body = (await resp.aread()).decode("utf-8", "replace")[:500]
+                        raise ProviderError(
+                            f"Azure OpenAI respondeu HTTP {resp.status_code}: {body}"
+                        )
+                    async for line in resp.aiter_lines():
+                        if not line.startswith("data:"):
+                            continue
+                        data = line[5:].strip()
+                        if not data or data == "[DONE]":
+                            continue
+                        try:
+                            event = json.loads(data)
+                        except ValueError:
+                            continue
+                        if event.get("type") == "response.output_text.delta":
+                            delta = event.get("delta", "")
+                            if delta:
+                                yield delta
+                        elif event.get("type") == "response.completed":
+                            usage = _extract_usage(event)
+                        elif event.get("type") in ("error", "response.failed"):
+                            raise ProviderError(f"Erro do provedor de IA: {data[:500]}")
+            except httpx.HTTPError as exc:
+                raise ProviderError(f"Falha de rede ao chamar a Azure OpenAI: {exc}") from exc
+    finally:
+        if acquired:
+            governor.release_slot("chat", governor_caller)
     if on_usage is not None:
         on_usage(usage)
 

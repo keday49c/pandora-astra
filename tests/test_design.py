@@ -243,8 +243,8 @@ def test_qualidade_contraste_e_overflow(design_client):
 
 
 def test_cotas_designs_e_brand_kits(design_client, monkeypatch):
-    monkeypatch.setitem(design_service.DESIGN_LIMITS_BY_PLAN, "free", 2)
-    monkeypatch.setitem(design_service.BRAND_KIT_LIMITS_BY_PLAN, "free", 1)
+    monkeypatch.setitem(design_service.DESIGN_LIMITS_BY_PLAN, "business", 2)  # OWNER
+    monkeypatch.setitem(design_service.BRAND_KIT_LIMITS_BY_PLAN, "business", 1)
     _create(design_client, name="Um")
     _create(design_client, name="Dois")
     resp = design_client.post("/api/v1/design/designs",

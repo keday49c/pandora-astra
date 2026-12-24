@@ -18,7 +18,7 @@ import json
 
 from .. import db
 from ..security import now_iso
-from .quotas import plan_for_user, storage_used_bytes
+from .quotas import plan_for_user, storage_used_bytes, effective_plan_id
 
 MAX_TITLE_CHARS = 160
 MAX_CONTENT_CHARS = 20_000
@@ -123,7 +123,7 @@ def _size_bytes(title: str, content: str, category: str,
 
 
 def item_limit_for(user) -> int:
-    return ITEM_LIMITS_BY_PLAN.get(user["plan_id"], DEFAULT_ITEM_LIMIT)
+    return ITEM_LIMITS_BY_PLAN.get(effective_plan_id(user), DEFAULT_ITEM_LIMIT)
 
 
 def prompts_bytes(user_id: int) -> int:
@@ -143,7 +143,7 @@ def usage(user) -> dict:
         " COALESCE(SUM(favorite), 0) AS favorites"
         " FROM prompt_library WHERE owner_id = ?", (user["id"],))
     return {
-        "plan_id": user["plan_id"],
+        "plan_id": effective_plan_id(user),
         "items": int(row["items"]),
         "favorites": int(row["favorites"]),
         "item_limit": item_limit_for(user),

@@ -137,7 +137,17 @@ def node_types(request: Request):
         {"type": "wait", "name": "Espera",
          "fields": ["seconds"], "available": True, "reason": None},
     ], "templates": ["{{input}}", "{{previous}}", "{{steps.N}}"],
-        "schedules": list(flow_service.SCHEDULES)}
+        "schedules": list(flow_service.SCHEDULES),
+        "editor": {
+            "node_fields": ["id", "name", "x", "y"],
+            "edges": "definition.edges = [{from, to}] por id do nó; "
+                     "as conexões definem a ordem de execução "
+                     "(ordenação topológica, ciclo rejeitado).",
+            "execution": "sequencial, sem ramificação verdadeiro/falso "
+                         "nem paralelismo; condição para o fluxo ou "
+                         "pula o próximo nó (on_false).",
+            "max_nodes": flow_service.MAX_NODES,
+        }}
 
 
 @router.get("/runs/{job_id}")

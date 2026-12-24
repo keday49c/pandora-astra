@@ -28,13 +28,13 @@ from pydantic import BaseModel, Field
 from .. import db
 from ..deps import current_user, get_settings, workspace_of
 from ..security import now_iso
+from ..services import governor
 from ..services import jobs as jobs_service
 from ..services import media as media_service
 from ..services.quotas import QuotaExceeded, record_usage, reserve_daily_kind
 
 router = APIRouter(prefix="/api/v1/media", tags=["media"])
 
-_semaphore = threading.BoundedSemaphore(3)  # ffmpeg é pesado de CPU
 
 
 def _reserve(settings, user, workspace_id: int, kind: str, label: str,
@@ -53,7 +53,10 @@ def _refund(user_id: int, workspace_id: int, kind: str, reason: str) -> None:
 
 def _spawn_video(settings, job_id: int, payload: dict) -> None:
     def _target():
-        with _semaphore:
+        # Governor media com teto próprio 3 (ffmpeg pesado de CPU); o
+        # slot interno do execute_video_job contabiliza a montagem.
+        with governor.slot("media", settings.data_dir, timeout=600,
+                           caller="media_video_job", ceiling=3):
             media_service.execute_video_job(settings, job_id, payload)
     threading.Thread(target=_target, daemon=True,
                      name=f"media-video-{job_id}").start()
@@ -109,9 +112,11 @@ def text_to_speech(payload: TtsIn, request: Request):
     _reserve(settings, user, workspace_id, "media_tts", "voz (TTS)",
              {"chars": len(payload.text)})
     try:
-        result = media_service.synthesize_tts(
-            payload.text, voice=payload.voice, rate=payload.rate,
-            lang=payload.lang)
+        with governor.slot("media", settings.data_dir, timeout=30,
+                           caller="media_tts", ceiling=4):
+            result = media_service.synthesize_tts(
+                payload.text, voice=payload.voice, rate=payload.rate,
+                lang=payload.lang)
         artifact_id, _ = media_service.save_media_artifact(
             settings, user, workspace_id, "audio",
             f"Voz — {payload.text.strip()[:60]}.wav", result["wav"], "wav")
@@ -157,10 +162,14 @@ async def transcribe(request: Request, file: UploadFile = File(...),
              "transcrições", {"filename": file.filename,
                                "size_bytes": len(data)})
     try:
-        # Whisper é CPU-bound e pode demorar: fora do event loop.
-        result = await asyncio.to_thread(
-            media_service.transcribe_audio, data,
-            file.filename or "audio.wav", lang=lang)
+        # Whisper é CPU-bound e pode demorar: fora do event loop e na
+        # fila adaptativa media do governor (teto próprio 2).
+        def _transcribe():
+            with governor.slot("media", settings.data_dir, timeout=300,
+                               caller="media_transcribe", ceiling=2):
+                return media_service.transcribe_audio(
+                    data, file.filename or "audio.wav", lang=lang)
+        result = await asyncio.to_thread(_transcribe)
     except media_service.MediaUnavailable as exc:
         _refund(user["id"], workspace_id, "media_transcribe", str(exc))
         raise HTTPException(status_code=503, detail=str(exc)) from exc

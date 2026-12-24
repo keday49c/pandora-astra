@@ -19,8 +19,18 @@ automações e `run_due_flows`. PWA: `/manifest.webmanifest`, `/sw.js`,
 `unavailable` com motivo e etapa — nenhum `coming_soon`. Imagem depende
 do modelo SDXL + python torch na VM; vídeo de ffmpeg; executável
 Windows de PyInstaller na VM, Android da toolchain, macOS indisponível
-sem Mac (motivo explícito). Transcrição indisponível até whisper local
-ser instalado/provado (503 honesto, sem cobrar cota).
+sem Mac (motivo explícito). Transcrição local ligada e provada em
+produção em 2026-12-23: whisper.cpp CPU x64 (b5907) + modelo
+`ggml-small-q5_1.bin` (190.085.487 bytes) em
+`F:\PandoraAstra\toolchain\whisper` (descoberta automática + env
+`PANDORA_WHISPER_PATH`/`PANDORA_WHISPER_MODEL`); áudio TTS SAPI de
+8,043 s transcrito em ~3 s com o texto exato. Toolchain Android
+provada no mesmo dia: Temurin JDK 17.0.14+7 + Android SDK
+`platforms;android-34`/`build-tools;34.0.0` em
+`F:\PandoraAstra\toolchain` — APK WebView assinado (debug) gerado
+pelo serviço, baixado e conferido por SHA-256. Toolchain total após
+remover os zips instaladores: 926.709.679 bytes. Sem toolchain, os
+dois serviços seguem respondendo 503 honesto antes de cobrar cota.
 
 Frontend: painel **Estúdios** (imagem, vídeo, voz/transcrição, Canvas,
 música, Estúdio 3D, pesquisa, Flow, prompts, Office) com polling e
@@ -62,6 +72,22 @@ ferramentas, cotas atômicas sob concorrência, nenhum `coming_soon`/
 - IA local: cliente HTTP sem proxy do ambiente (local-only de
   verdade; proxy malformado derrubava a chamada).
 
+## Observabilidade, governor e alertas (repo, sem deploy nesta frente)
+
+Governor com chamadores reais nos jobs/serviços pesados (chat/IA,
+Builder, imagem, vídeo/TTS/transcrição, executável, música, Office,
+design, 3D, pesquisa, Quality), filas adaptativas com espera/timeout
+visíveis no Admin e sem trava global (cotas intactas). Painel Admin
+mostra métricas/latências/erros recentes reais, health detalhado
+OWNER (`/api/v1/admin/health/detailed`) e alertas. Alertas críticos
+(erro repetido, job falhando, disco/GPU/RAM) são registrados em
+`system_alerts`, deduplicados por causa (cooldown 1h) e enviados para
+usaesuporte@gmail.com pela rota Azure Email existente, com status
+honesto sent/failed/not_configured e sem segredo no e-mail; avaliação
+a cada minuto pelo agendador e sob demanda no Admin. Ledger: tokens
+reais, custo monetário **não estimado** — preço oficial do GPT-6.3
+ainda não publicado; conversão seria só estimativa sem base oficial.
+
 ## Preços e billing
 
 Preços aprovados pelo David em 2026-12-23: Starter R$19,90 / Creator
@@ -73,12 +99,42 @@ em todos os serviços, com ledger e reembolso em falha.
 
 ## Fila restante (honesta, com etapa)
 
-1. Transcrição: instalar/provar whisper local na VM.
-2. APK: toolchain Android (JDK 17 + SDK) na VM, se o David aprovar o
-   espaço; .app macOS: exige Mac — indisponível até lá.
-3. Editor visual de flows; marketplace público de extensões.
-4. Alertas externos (e-mail/webhook, canal do David), instalador.
-5. CNPJ/razão social/endereço nos termos (David fornece, nunca inventar),
+1. .app macOS: exige Mac — indisponível até lá (motivo explícito na
+   API/UI; nunca PWA/ZIP disfarçado). Transcrição whisper e APK
+   Android: instalados e provados em produção em 2026-12-23.
+2. Editor visual de flows; marketplace público de extensões.
+3. Instalador. (Alertas externos por e-mail implementados no repo —
+   registro deduplicado + usaesuporte@gmail.com via Azure Email,
+   status sent/failed/not_configured; deploy é frente separada.)
+4. CNPJ/razão social/endereço nos termos (David fornece, nunca inventar),
    ativação do MFA pelo David, destino externo do backup agendado,
    1ª transação real controlada (David autoriza o valor), homologação
    visual do David por tela.
+
+## v0.7.1 — Baixar para Windows na lateral (2026-12-23)
+- Item visível “Baixar para Windows” no menu lateral (desktop e menu mobile), levando a /baixar.
+
+## v0.7.0 — flows visual, marketplace, alertas, instalador (2026-12-23)
+Editor visual de flows (arrastar-soltar, nós/conexões, salvar/executar,
+cotas), marketplace declarativo de extensões/agentes (13 itens,
+instalar/remover por usuário, cotas por plano), alertas externos +
+observabilidade no Admin, Governor slot() com chamadores reais sem
+trava global, ledger de custos sem preço oficial GPT-6.3 (não
+estimado), instalador Windows (build na VM, página /baixar com
+SHA-256). Modo visitante, Free/pago só após pagamento confirmado,
+admin OWNER davidcruner@gmail.com. Pendente David: homologação
+visual, MFA, 1ª transação real.
+
+## v0.7.3 — botões do chat, sandbox interno, OpenHands (2026-12-24)
+Chat: gostei/não gostei com motivo (painel admin de qualidade), copiar,
+compartilhar, ouvir (TTS com cota), regenerar, editar e reenviar, parar
+(parcial salvo, job cancelled); visitante com copiar/compartilhar/parar.
+Sandbox: leitura de link público no chat com anti-SSRF completo e fonte
+citada (visitante com teto próprio) + execução isolada de Python com
+cota/rate por plano (detalhe em SANDBOX.md). OpenHands: painel próprio
+com sessões/chat, arquivos/árvore, preview isolado, ZIP, checkpoint +
+edição por prompt, terminal somente leitura, seletor de executável
+(.exe/.apk; .app exige Mac) sobre o motor/cota do Builder. OWNER com
+entitlement Business sem cobrança/assinatura falsa; usuário comum segue
+o plano pago confirmado. Login com Google preparado (honesto sem
+credencial OAuth) e modo voz/câmera/anexos integrados.

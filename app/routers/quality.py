@@ -35,7 +35,7 @@ from pydantic import BaseModel, Field
 from .. import db
 from ..deps import current_user, get_settings, request_id
 from ..security import SESSION_COOKIE
-from ..services import observability
+from ..services import governor, observability
 from ..services import quality as quality_service
 
 router = APIRouter(prefix="/api/v1/quality", tags=["quality"])
@@ -111,9 +111,11 @@ def evaluate_project(project_id: int, payload: EvaluateProjectIn,
     if project is None:
         raise HTTPException(status_code=404, detail="Projeto não encontrado.")
     settings = get_settings(request)
-    report = quality_service.evaluate_project_from_db(
-        project_id, storage_dir=settings.storage_dir,
-        require_entry=payload.require_entry)
+    with governor.slot("indexing", settings.data_dir, timeout=30,
+                       caller="quality_evaluate", ceiling=2):
+        report = quality_service.evaluate_project_from_db(
+            project_id, storage_dir=settings.storage_dir,
+            require_entry=payload.require_entry)
     _record_evaluation(request, report, source="project")
     return {"project": {"id": project["id"], "name": project["name"]},
             "report": report}
@@ -128,9 +130,12 @@ def evaluate_inline(payload: EvaluateInlineIn, request: Request):
             status_code=413,
             detail="Arquivos grandes demais para avaliação em memória; "
                    "salve o projeto e avalie pelo id.")
-    report = quality_service.evaluate_project(
-        [{"path": f.path, "content": f.content} for f in payload.files],
-        require_entry=payload.require_entry)
+    with governor.slot("indexing", get_settings(request).data_dir,
+                       timeout=30, caller="quality_evaluate_inline",
+                       ceiling=2):
+        report = quality_service.evaluate_project(
+            [{"path": f.path, "content": f.content} for f in payload.files],
+            require_entry=payload.require_entry)
     _record_evaluation(request, report, source="inline")
     return {"report": report}
 

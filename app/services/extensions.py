@@ -28,6 +28,8 @@ com reembolso em falha de rede/HTTP).
 """
 from __future__ import annotations
 
+from .quotas import effective_plan_id
+
 import ipaddress
 import json
 import os
@@ -41,7 +43,7 @@ import httpx
 from .. import db
 from ..security import now_iso
 
-APP_VERSION = "0.6.1"  # manter igual a app.main.VERSION na integração
+APP_VERSION = "0.7.3"  # manter igual a app.main.VERSION na integração
 
 PERMISSIONS = {
     "prompts.use": "Usar os modelos de prompt declarados pela extensão.",
@@ -146,7 +148,7 @@ class ExtensionError(Exception):
 def extension_limit(user) -> int:
     if user["role"] == "OWNER":
         return OWNER_EXTENSION_LIMIT
-    return PLAN_EXTENSION_LIMITS.get(user["plan_id"], 3)
+    return PLAN_EXTENSION_LIMITS.get(effective_plan_id(user), 3)
 
 
 # ------------------------------------------------------------- manifesto
@@ -373,7 +375,7 @@ def list_extensions(user) -> dict:
         "extensions": [_dict(r) for r in rows],
         "quota": {"used": len(rows), "limit": limit,
                   "remaining": max(0, limit - len(rows)),
-                  "plan_id": user["plan_id"]},
+                  "plan_id": effective_plan_id(user)},
         "app_version": APP_VERSION,
         "permissions_catalog": [
             {"id": pid, "description": desc}

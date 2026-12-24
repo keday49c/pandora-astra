@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import json
 import threading
+import time
+from collections import deque
 from datetime import datetime, timezone
 
 _QUOTA_LOCK = threading.RLock()
@@ -21,8 +23,26 @@ class QuotaExceeded(Exception):
         self.message = message
 
 
+OWNER_EFFECTIVE_PLAN = "business"
+
+
+def effective_plan_id(user) -> str:
+    """Entitlement efetivo: OWNER (administrador) tem benefícios/cotas do
+    plano mais caro (Business) sem cobrança e sem assinatura paga falsa —
+    o plan_id gravado/ledger de pagamento não muda. Demais usuários: só
+    o plano confirmado por pagamento (regra normal)."""
+    try:
+        role = user["role"]
+    except Exception:
+        role = None
+    if role == "OWNER":
+        return OWNER_EFFECTIVE_PLAN
+    return user["plan_id"]
+
+
 def plan_for_user(user) -> dict:
-    row = db.query_one("SELECT * FROM plans WHERE id = ?", (user["plan_id"],))
+    row = db.query_one("SELECT * FROM plans WHERE id = ?",
+                       (effective_plan_id(user),))
     return dict(row)
 
 
@@ -97,6 +117,25 @@ def storage_used_bytes(user_id: int) -> int:
     return int(row["total"])
 
 
+COST_NOTE = ("Custo monetário: não estimado. O preço oficial do "
+             "GPT-6.3 Astra ainda não foi publicado; os tokens do ledger "
+             "são reais (usage do provedor) e qualquer conversão para "
+             "dinheiro seria apenas uma estimativa sem base oficial.")
+
+
+def cost_block() -> dict:
+    """Custo do ledger sem preço oficial: nenhum valor inventado."""
+    return {
+        "status": "not_estimated_no_official_price",
+        "is_estimate": False,
+        "amount": None,
+        "currency": None,
+        "official_price_published": False,
+        "model": "GPT-6.3 Astra",
+        "note": COST_NOTE,
+    }
+
+
 def token_totals(user_id: int) -> dict:
     """Totais reais de tokens do ledger (kind='ai_usage').
 
@@ -127,6 +166,8 @@ def token_totals(user_id: int) -> dict:
         totals["total_tokens"] += int(usage["total_tokens"])
         if row["created_at"][:10] == today:
             totals["total_tokens_today"] += int(usage["total_tokens"])
+    totals["cost"] = cost_block()
+    totals["cost_note"] = COST_NOTE
     return totals
 
 
@@ -180,7 +221,7 @@ PLAN_MODE_MAX = {"free": 2, "starter": 2, "creator": 3, "pro": 4,
 def check_mode_allowed(user, mode: str) -> None:
     if user["role"] == "OWNER":
         return
-    if MODE_RANK.get(mode, 2) > PLAN_MODE_MAX.get(user["plan_id"], 2):
+    if MODE_RANK.get(mode, 2) > PLAN_MODE_MAX.get(effective_plan_id(user), 2):
         raise QuotaExceeded(
             f"O modo {mode} não está incluído no seu plano atual. "
             "Faça upgrade para liberar modos avançados.")
@@ -207,3 +248,32 @@ def reserve_daily_kind(settings: Settings, user, workspace_id: int,
         check_daily_kind_quota(settings, user, kind, label,
                                limit=limit, multiplier=multiplier)
         record_usage(user["id"], workspace_id, kind, 1, metadata or {})
+
+
+# Rate limit por minuto (janela deslizante em memória do processo):
+# complementa a cota diária do ledger em serviços chamáveis em rajada
+# (leitura de link, sandbox). Reinício do processo zera a janela — a
+# cota diária persistida continua sendo o teto duro.
+_RATE_LOCK = threading.Lock()
+_RATE_HITS: dict[str, deque] = {}
+
+
+def check_rate_limit(key: str, limit: int, window_seconds: float = 60.0,
+                     label: str = "requisições") -> None:
+    """Levanta QuotaExceeded se ``key`` estourou ``limit`` na janela."""
+    now = time.monotonic()
+    with _RATE_LOCK:
+        hits = _RATE_HITS.setdefault(key, deque())
+        while hits and hits[0] <= now - window_seconds:
+            hits.popleft()
+        if len(hits) >= limit:
+            raise QuotaExceeded(
+                f"Muitas {label} em pouco tempo ({limit}/min). "
+                "Aguarde um minuto e tente de novo.")
+        hits.append(now)
+
+
+def reset_rate_limits() -> None:
+    """Só para testes: limpa as janelas em memória."""
+    with _RATE_LOCK:
+        _RATE_HITS.clear()

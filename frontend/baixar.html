@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="pt-BR" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="Baixe o Pandora Astra para Windows: instalador oficial com tamanho e SHA-256 para conferência.">
+<title>Baixar para Windows — Pandora Astra</title>
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<main class="auth-view">
+  <section class="auth-card" style="max-width:640px;text-align:left">
+    <img src="/assets/logo.svg" alt="" class="auth-logo">
+    <h1>Pandora <span>Astra</span> para Windows</h1>
+    <p class="muted">Aplicativo desktop do Pandora Astra: instala por usuário
+      (sem administrador), abre em janela própria e guarda seus dados em
+      <code>%LOCALAPPDATA%\PandoraAstra\data</code> — desinstalar não apaga projetos.</p>
+    <div id="download-box">
+      <p class="muted">Verificando o instalador publicado…</p>
+    </div>
+    <h2>Como instalar</h2>
+    <ol>
+      <li>Baixe o arquivo e confira o SHA-256 (no PowerShell:
+        <code>Get-FileHash .\PandoraAstra-Setup-*.exe -Algorithm SHA256</code>).</li>
+      <li>Execute o instalador (ou, no pacote ZIP, extraia e rode
+        <code>.\install.ps1</code>).</li>
+      <li>Abra “Pandora Astra” pelo Menu Iniciar. Fechar a janela do
+        aplicativo encerra o servidor local.</li>
+    </ol>
+    <p class="muted small">O instalador ainda não tem assinatura de código,
+      então o Windows SmartScreen pode mostrar um aviso na primeira abertura
+      (“Mais informações” → “Executar assim mesmo”) — por isso o SHA-256
+      acima: só execute se o hash conferir. Sem provedor de IA configurado
+      no seu computador, a IA aparece como “não configurada”; a versão web
+      completa continua em <a href="/">astra.lamayoai.com</a>.</p>
+    <p class="muted small">Suporte: <a href="mailto:usaesuporte@gmail.com">usaesuporte@gmail.com</a>
+      · <a href="/termos">Termos</a> · <a href="/privacidade">Privacidade</a> · <a href="/">Voltar</a></p>
+  </section>
+</main>
+<script src="/baixar.js"></script>
+</body>
+</html>

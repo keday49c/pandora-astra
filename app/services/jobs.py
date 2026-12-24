@@ -14,7 +14,7 @@ import json
 from .. import db
 from ..security import now_iso
 
-TERMINAL = ("completed", "failed")
+TERMINAL = ("completed", "failed", "cancelled")
 
 
 def create_job(user_id: int, workspace_id: int | None, kind: str,
@@ -58,7 +58,8 @@ def finish_job(job_id: int, status: str, detail: str = "",
                project_id: int | None = None) -> bool:
     """Encerra o job uma única vez. Retorna False se já estava terminal
     (protege o reembolso de cota contra duplicidade)."""
-    row = db.query_one("SELECT status FROM jobs WHERE id = ?", (job_id,))
+    row = db.query_one("SELECT status, kind FROM jobs WHERE id = ?",
+                       (job_id,))
     if row is None or row["status"] in TERMINAL:
         return False
     db.execute(
@@ -66,10 +67,21 @@ def finish_job(job_id: int, status: str, detail: str = "",
         " result = ?, error = ?, project_id = COALESCE(?, project_id),"
         " updated_at = ? WHERE id = ?",
         (status, detail, 100 if status == "completed" else _progress_of(job_id),
-         "Concluído" if status == "completed" else "Falhou",
+         "Concluído" if status == "completed"
+         else "Cancelado" if status == "cancelled" else "Falhou",
          json.dumps(result, ensure_ascii=False) if result is not None else None,
          error, project_id, now_iso(), job_id),
     )
+    if status == "failed":
+        # Alerta externo: registra a causa (deduplicado); o e-mail para
+        # usaesuporte@gmail.com sai pelo despachante (agendador/Admin),
+        # nunca síncrono no caminho do job. Falha ao alertar não derruba.
+        try:
+            from . import alerts as alerts_service
+            alerts_service.record_job_failure(
+                job_id, row["kind"], error or detail)
+        except Exception:
+            pass
     return True
 
 

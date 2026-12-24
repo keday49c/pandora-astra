@@ -147,8 +147,8 @@ def test_fluxo_completo_duble_progresso_png_e_ledger(img_client, monkeypatch):
     assert len(detail) == 1
     status = img_client.get("/api/v1/images/status").json()
     assert status["available"] is True
-    assert status["quota"] == {"daily_limit": 2, "used_today": 1,
-                               "remaining_today": 1, "plan_id": "free"}
+    assert status["quota"] == {"daily_limit": 1000, "used_today": 1,
+                               "remaining_today": 999, "plan_id": "business"}  # OWNER
     jobs = img_client.get("/api/v1/images/jobs").json()["jobs"]
     assert [j["id"] for j in jobs] == [job["id"]]
 

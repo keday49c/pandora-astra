@@ -81,6 +81,8 @@ class RegisterIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     email: str = Field(max_length=200)
     accept_terms: bool = False
+    marketing_opt_in: bool = False
+    marketing_interest: str = Field(default='geral', max_length=40)
     password: str = Field(min_length=8, max_length=200)
 
 
@@ -128,6 +130,16 @@ def register(payload: RegisterIn, request: Request, response: Response,
         (email, payload.name.strip(), hash_password(payload.password), role,
          now, TERMS_VERSION, now),
     )
+    if payload.marketing_opt_in:
+        interest = payload.marketing_interest if payload.marketing_interest in {
+            'geral','jogo3d','programacao','video','automacao','planos'} else 'geral'
+        db.execute(
+            "INSERT INTO marketing_optins (user_id,email,name,interest,source,consented_at)"
+            " VALUES (?,?,?,?, 'cadastro', ?)"
+            " ON CONFLICT(email) DO UPDATE SET user_id=excluded.user_id,"
+            " name=excluded.name, interest=excluded.interest,"
+            " consented_at=excluded.consented_at, unsubscribed_at=NULL, synced_at=NULL",
+            (user_id, email, payload.name.strip(), interest, now))
     workspace_id = db.execute(
         "INSERT INTO workspaces (owner_id, name, created_at) VALUES (?, ?, ?)",
         (user_id, f"Workspace de {payload.name.strip()}", now),
@@ -139,8 +151,11 @@ def register(payload: RegisterIn, request: Request, response: Response,
     token = create_session(user_id, get_settings(request).session_ttl_hours)
     _set_cookie(response, request, token)
     user = db.query_one("SELECT * FROM users WHERE id = ?", (user_id,))
+    from .guest import migrate_guest_conversation
+    migrated = migrate_guest_conversation(request, response, user, workspace_id)
     background.add_task(_send_verification, get_settings(request), user)
-    return {"user": public_user(user), "workspace_id": workspace_id}
+    return {"user": public_user(user), "workspace_id": workspace_id,
+            "guest_conversation_id": migrated}
 
 
 def _send_verification(settings, user_row) -> None:
@@ -188,7 +203,11 @@ def login(payload: LoginIn, request: Request, response: Response):
         raise HTTPException(status_code=401, detail=str(exc)) from exc
     token = create_session(user["id"], get_settings(request).session_ttl_hours)
     _set_cookie(response, request, token)
-    return {"user": public_user(user), "workspace_id": workspace_of(user)}
+    from .guest import migrate_guest_conversation
+    migrated = migrate_guest_conversation(
+        request, response, user, workspace_of(user))
+    return {"user": public_user(user), "workspace_id": workspace_of(user),
+            "guest_conversation_id": migrated}
 
 
 class ForgotPasswordIn(BaseModel):

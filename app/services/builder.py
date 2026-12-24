@@ -15,14 +15,25 @@ import hashlib
 import html
 import json
 import re
+import shutil
 from pathlib import Path
 
 from .. import db
 from ..config import Settings
 from ..security import now_iso
 from . import ai as ai_service
+from . import governor
+from . import image_gen as image_gen_service
+from .quotas import (
+    QuotaExceeded,
+    plan_for_user,
+    record_usage,
+    reserve_daily_kind,
+    storage_used_bytes,
+)
 
 KINDS = ("site", "code", "game", "game3d", "document")
+GAME_KINDS = ("game", "game3d")
 MAX_FILES = 20
 MAX_FILE_BYTES = 200_000
 MAX_TOTAL_BYTES = 1_000_000
@@ -1770,3 +1781,344 @@ def current_text_files(project_id: int) -> list[dict]:
         (project_id,),
     )
     return [{"path": r["path"], "content": r["content"] or ""} for r in rows]
+
+
+# ---------------------------------------------------------------------------
+# Capa do jogo gerada na GPU A10 (SDXL local via services/image_gen.py)
+#
+# Ao criar jogo 2D/3D, o Builder tenta gerar assets/capa.png (1216x832)
+# com o SDXL local, na MESMA fila única da GPU dos jobs de imagem e
+# cobrando a cota diária de imagens do plano (kind 'image_generation',
+# reserva atômica; reembolso se reservou e falhou). Qualquer problema —
+# GPU/modelo indisponível, fila ocupada além do teto, timeout, cota de
+# imagem estourada ou storage sem espaço — vira fallback procedural
+# HONESTO registrado em gpu_asset {status: "fallback", reason}: o jogo
+# é entregue do mesmo jeito (visual procedural do código/template),
+# nunca trava/falha o job e nunca cobra a cota de imagem.
+#
+# Sucesso: o PNG binário entra em project_files com storage_path (o
+# mesmo mecanismo dos uploads), então preview, ZIP, checkpoint e
+# executável já o incluem; o index.html ganha um overlay de capa
+# clicável "clique para jogar" injetado deterministicamente (IA e
+# template), salvo se o código já referenciar assets/capa.png.
+# ---------------------------------------------------------------------------
+
+COVER_PATH = "assets/capa.png"
+COVER_WIDTH, COVER_HEIGHT = 1216, 832
+
+# Gênero (palavras do pedido em PT) -> cena da capa em inglês (o SDXL
+# base responde bem melhor a prompt em inglês; o pedido original entra
+# junto para o tema específico do usuário não se perder).
+_COVER_GENRES = [
+    (("corrida", "carro", "racing", "velocidade", "pista", "moto"),
+     "high-speed racing game, futuristic race track, motion blur, "
+     "neon lights"),
+    (("espaço", "espaco", "nave", "planeta", "galáxia", "galaxia",
+      "astronauta", "lua", "estrela"),
+     "space adventure game, astronaut hero, colorful nebula, planets "
+     "and stars"),
+    (("oceano", "mar ", "praia", "submarino", "água", "agua", "pirata"),
+     "ocean adventure game, turquoise waves, treasure island, "
+     "sunlight through water"),
+    (("floresta", "natureza", "árvore", "arvore", "jardim", "selva"),
+     "enchanted forest game, glowing plants, magical light rays "
+     "between giant trees"),
+    (("castelo", "medieval", "dragão", "dragao", "reino", "cavaleiro",
+      "fantasia", "mago"),
+     "epic fantasy game, majestic castle, dragon flying over a "
+     "kingdom at sunset"),
+    (("cidade", "urbano", "rua", "prédio", "predio", "neon", "cyberpunk"),
+     "neon cyberpunk city game, rainy streets, glowing signs, "
+     "futuristic skyline"),
+    (("plataforma", "pulo", "pular", "salto"),
+     "colorful platformer game, floating islands, cheerful hero "
+     "jumping between platforms"),
+    (("tiro", "arena", "combate", "batalha", "guerra", "zumbi"),
+     "action arena game, heroic character facing robotic enemies, "
+     "dramatic lighting"),
+    (("futebol", "bola", "esporte", "basquete"),
+     "sports game, packed stadium under floodlights, dynamic action"),
+    (("terror", "medo", "assombrado", "fantasma"),
+     "spooky horror game, haunted mansion, fog and moonlight"),
+]
+
+
+def cover_image_prompt(kind: str, prompt: str, name: str) -> tuple[str, str]:
+    """(prompt, negative_prompt) da capa SDXL a partir do pedido/gênero."""
+    text = prompt.lower()
+    genre = next(
+        (scene for keywords, scene in _COVER_GENRES
+         if any(word in text for word in keywords)),
+        "colorful adventure game world, heroic main character, "
+        "magical landscape")
+    dimension = "3D game" if kind == "game3d" else "2D game"
+    title = _title_from(prompt, name)
+    image_prompt = (
+        f"vibrant {dimension} cover art, {genre}, "
+        f"inspired by the game \"{title}\": {prompt.strip()[:300]}, "
+        "dynamic composition, rich detail, digital painting, "
+        "cinematic lighting, no text, no letters, no logo, no watermark"
+    )
+    negative = (image_gen_service.DEFAULT_NEGATIVE
+                + ", text, letters, words, logo, signature, frame, border")
+    return image_prompt, negative
+
+
+def _cover_fallback(reason_code: str, reason: str, progress_cb) -> tuple[dict, None]:
+    progress_cb(88, "Sem capa GPU — seguindo com o visual procedural "
+                    "do jogo")
+    return {"status": "fallback", "reason_code": reason_code,
+            "reason": reason, "path": None}, None
+
+
+def attempt_game_cover(settings: Settings, user, workspace_id: int,
+                       job_id: int, kind: str, prompt: str, name: str,
+                       *, text_total_bytes: int,
+                       existing_cover_bytes: int = 0,
+                       progress_cb) -> tuple[dict, Path | None]:
+    """Tenta gerar a capa na GPU. NUNCA levanta: devolve (gpu_asset,
+    caminho temporário do PNG ou None em fallback).
+
+    Ordem pensada p/ não cobrar à toa: disponibilidade, storage e cota
+    são pré-checados antes de esperar a fila; a reserva atômica da cota
+    de imagem acontece já com a GPU ocupada, e qualquer falha depois
+    dela reembolsa uma vez. O chamador move o PNG p/ o projeto
+    (write_binary_project_file) ou apaga o temporário; se o job falhar
+    depois do sucesso aqui sem persistir a capa, o chamador reembolsa
+    a cota de imagem (o asset não foi entregue).
+    """
+    progress_cb(82, "Gerando capa na GPU A10")
+    state = image_gen_service.availability(settings)
+    if not state["available"]:
+        return _cover_fallback(
+            "gpu_unavailable",
+            "GPU/modelo de imagem indisponível neste ambiente: "
+            f"{state['reason']} O jogo foi gerado com o visual "
+            "procedural do próprio código, sem capa gerada por IA.",
+            progress_cb)
+    # Storage: a capa conta na cota do plano. Pré-checagem com a
+    # estimativa do PNG; o tamanho real é conferido depois da geração.
+    plan = plan_for_user(user)
+    headroom = (plan["storage_bytes"] - storage_used_bytes(user["id"])
+                - text_total_bytes + existing_cover_bytes)
+    if headroom < image_gen_service.ESTIMATED_PNG_BYTES:
+        return _cover_fallback(
+            "storage",
+            f"Sem espaço de armazenamento no plano {plan['name']} para "
+            "a capa gerada na GPU. O jogo foi gerado com o visual "
+            "procedural do próprio código, sem capa gerada por IA.",
+            progress_cb)
+    try:
+        image_gen_service.check_image_quota(settings, user)
+    except QuotaExceeded as exc:
+        return _cover_fallback(
+            "image_quota",
+            f"{exc.message} O jogo foi gerado com o visual procedural "
+            "do próprio código, sem capa gerada por IA (a cota de "
+            "geração do Builder segue valendo normalmente).",
+            progress_cb)
+
+    image_prompt, negative = cover_image_prompt(kind, prompt, name)
+    request = {
+        "prompt": image_prompt,
+        "negative_prompt": negative,
+        "width": COVER_WIDTH,
+        "height": COVER_HEIGHT,
+        "steps": 28,
+        "guidance_scale": 7.0,
+        "seed": image_gen_service.new_seed(),
+    }
+    output = (settings.storage_dir / "game-assets-tmp"
+              / f"job-{job_id}-capa.png")
+    reserved = False
+
+    def _refund(reason: str) -> None:
+        if reserved:
+            record_usage(
+                user["id"], workspace_id,
+                f"{image_gen_service.KIND}_refund", -1,
+                {"job_id": job_id, "source": "builder_game_cover",
+                 "reason": reason[:200]})
+
+    def _image_progress(progress: int, stage: str) -> None:
+        # Progresso real do SDXL (20 carregando → 25..90 nos steps)
+        # mapeado p/ a faixa 82..88 do job do Builder, com os steps.
+        mapped = 82 + round(6 * max(0, min(70, progress - 20)) / 70)
+        progress_cb(mapped, f"Gerando capa na GPU A10 — {stage}")
+
+    try:
+        progress_cb(82, "Gerando capa na GPU A10 (aguardando a fila "
+                        "da GPU)")
+        with image_gen_service.gpu_slot(
+                image_gen_service.gpu_wait_timeout_seconds()):
+            # Governor 'render' p/ contabilidade, igual ao job de
+            # imagem (timeout segue sem slot: quem serializa é a fila
+            # única da GPU acima; sem trava global).
+            with governor.slot("render", settings.data_dir, timeout=10,
+                               caller="builder_game_cover", ceiling=2):
+                reserve_daily_kind(
+                    settings, user, workspace_id,
+                    image_gen_service.KIND, "imagens",
+                    {"reserved": True, "source": "builder_game_cover",
+                     "job_id": job_id, "kind": kind,
+                     "width": COVER_WIDTH, "height": COVER_HEIGHT},
+                    limit=image_gen_service.image_daily_limit(
+                        settings, user))
+                reserved = True
+                outcome = image_gen_service.generate_image(
+                    settings, request, output, _image_progress)
+    except image_gen_service.GpuBusy as exc:
+        _refund(str(exc))
+        return _cover_fallback(
+            "gpu_busy",
+            f"{exc} O jogo foi gerado com o visual procedural do "
+            "próprio código, sem capa gerada por IA e sem cobrar a "
+            "cota de imagem.", progress_cb)
+    except QuotaExceeded as exc:  # corrida: cota acabou na espera
+        return _cover_fallback(
+            "image_quota",
+            f"{exc.message} O jogo foi gerado com o visual procedural "
+            "do próprio código, sem capa gerada por IA.", progress_cb)
+    except TimeoutError as exc:
+        _refund(str(exc))
+        output.unlink(missing_ok=True)
+        return _cover_fallback(
+            "timeout",
+            f"A geração da capa na GPU excedeu o tempo limite ({exc}). "
+            "O jogo foi gerado com o visual procedural do próprio "
+            "código, sem capa gerada por IA e com a cota de imagem "
+            "reembolsada.", progress_cb)
+    except Exception as exc:  # ImageUnavailable, falha do worker etc.
+        _refund(str(exc))
+        output.unlink(missing_ok=True)
+        return _cover_fallback(
+            "generation_failed",
+            f"A geração da capa na GPU falhou: {str(exc)[:300]} O jogo "
+            "foi gerado com o visual procedural do próprio código, sem "
+            "capa gerada por IA e com a cota de imagem reembolsada.",
+            progress_cb)
+
+    size = output.stat().st_size if output.is_file() else 0
+    valid_png = (size > 0
+                 and output.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n")
+    if not valid_png or size > headroom:
+        _refund("capa inválida ou acima do storage do plano")
+        output.unlink(missing_ok=True)
+        reason = (
+            "A capa gerada não coube no armazenamento do plano "
+            f"{plan['name']}." if valid_png else
+            "A GPU não produziu um PNG válido para a capa.")
+        return _cover_fallback(
+            "storage" if valid_png else "generation_failed",
+            f"{reason} O jogo foi gerado com o visual procedural do "
+            "próprio código, sem capa gerada por IA e com a cota de "
+            "imagem reembolsada.", progress_cb)
+
+    progress_cb(88, "Capa gerada na GPU A10")
+    gpu_asset = {
+        "status": "generated",
+        "source": outcome.get("source") or "sdxl-local",
+        "model": outcome.get("model") or image_gen_service.MODEL_NAME,
+        "vram_peak_mb": outcome.get("vram_peak_mb"),
+        "duration_seconds": outcome.get("duration_seconds"),
+        "path": COVER_PATH,
+        "size_bytes": size,
+        "seed": outcome.get("seed") or request["seed"],
+        "width": outcome.get("width") or COVER_WIDTH,
+        "height": outcome.get("height") or COVER_HEIGHT,
+    }
+    return gpu_asset, output
+
+
+def inject_cover_overlay(files: list[dict], title: str) -> list[dict]:
+    """Referencia assets/capa.png no index.html com overlay clicável.
+
+    Determinístico e idempotente: se o código (IA ou template) já
+    referencia a capa, nada é injetado. O clique remove o overlay e
+    aciona o botão de iniciar/reiniciar do jogo quando existe
+    (#btn-start/#start/#restart), p/ o jogo começar fresco. Só é
+    chamado quando a capa foi realmente gerada — em fallback o
+    index.html fica intacto, sem referência quebrada.
+    """
+    files = [dict(f) for f in files]
+    index = next((f for f in files if f["path"] == "index.html"), None)
+    if index is None or COVER_PATH in index["content"]:
+        return files
+    esc_title = html.escape(title or "Meu jogo")
+    overlay = f"""<div id="pandora-capa-overlay" role="button" tabindex="0" aria-label="Clique para jogar" style="position:fixed;inset:0;z-index:9999;cursor:pointer;background:#070b1e;font-family:system-ui,-apple-system,'Segoe UI',sans-serif">
+<img src="{COVER_PATH}" alt="Capa do jogo {esc_title}" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover">
+<div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;padding:32px 16px;background:linear-gradient(transparent 42%,rgba(3,5,14,.85));color:#f4f6fc;text-align:center">
+<h1 style="margin:0 0 14px;font-size:clamp(28px,6vw,52px);line-height:1.1;text-shadow:0 4px 24px rgba(0,0,0,.7)">{esc_title}</h1>
+<button type="button" style="font:inherit;font-size:20px;font-weight:800;cursor:pointer;background:#8366ff;color:#fff;border:0;border-radius:14px;padding:14px 42px;box-shadow:0 8px 30px rgba(0,0,0,.5)">▶ Clique para jogar</button>
+<p style="margin:14px 0 0;font-size:13px;color:rgba(244,246,252,.75)">Capa gerada na GPU A10 (SDXL local) · {COVER_PATH}</p>
+</div>
+</div>
+<script>(function(){{var o=document.getElementById("pandora-capa-overlay");if(!o)return;function start(){{o.remove();var b=document.querySelector("#btn-start,#start,#restart,[data-action='start']");if(b)b.click();}}o.addEventListener("click",start);o.addEventListener("keydown",function(e){{if(e.key==="Enter"||e.key===" "){{e.preventDefault();start();}}}});}})();</script>
+"""
+    body = re.search(r"<body[^>]*>", index["content"], re.IGNORECASE)
+    if body:
+        index["content"] = (index["content"][:body.end()] + "\n" + overlay
+                            + index["content"][body.end():])
+    else:
+        index["content"] = overlay + index["content"]
+    readme = next((f for f in files if f["path"] == "README.md"), None)
+    if readme is not None and COVER_PATH not in readme["content"]:
+        readme["content"] += (
+            f"\n\n## Capa do jogo\n\n`{COVER_PATH}` foi gerada na GPU "
+            "A10 (SDXL local) e aparece como tela inicial clicável "
+            "(\"clique para jogar\") ao abrir o `index.html`.\n")
+    return files
+
+
+def write_binary_project_file(settings: Settings, project_id: int,
+                              path: str, source: Path) -> dict:
+    """Grava arquivo binário no projeto (content NULL + storage_path,
+    mesmo mecanismo dos uploads): preview/ZIP/checkpoint/executável o
+    incluem pelo storage_path e o size_bytes conta na cota de storage.
+    A versão anterior, se houver, vai p/ file_versions (cópia binária).
+    Move ``source`` p/ o storage (o temporário deixa de existir)."""
+    now = now_iso()
+    size = source.stat().st_size
+    existing = db.query_one(
+        "SELECT * FROM project_files WHERE project_id = ? AND path = ?",
+        (project_id, path))
+    if existing:
+        file_id = existing["id"]
+        version_id = db.execute(
+            "INSERT INTO file_versions"
+            " (project_id, file_id, path, content, storage_path,"
+            "  size_bytes, created_at) VALUES (?, ?, ?, ?, NULL, ?, ?)",
+            (project_id, file_id, path, existing["content"],
+             existing["size_bytes"], now))
+        if existing["storage_path"]:
+            old = settings.storage_dir / existing["storage_path"]
+            if old.is_file():
+                relative = (f"file_versions/{project_id}/"
+                            f"{version_id}_{Path(path).name}")
+                target = settings.storage_dir / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(old, target)
+                db.execute(
+                    "UPDATE file_versions SET storage_path = ?"
+                    " WHERE id = ?", (relative, version_id))
+    else:
+        file_id = db.execute(
+            "INSERT INTO project_files"
+            " (project_id, path, content, storage_path, size_bytes,"
+            "  created_at, updated_at) VALUES (?, ?, NULL, '', ?, ?, ?)",
+            (project_id, path, size, now, now))
+    relative = f"projects/{project_id}/{file_id}_{Path(path).name}"
+    target = settings.storage_dir / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(source), str(target))
+    if existing and existing["storage_path"] \
+            and existing["storage_path"] != relative:
+        (settings.storage_dir / existing["storage_path"]).unlink(
+            missing_ok=True)
+    db.execute(
+        "UPDATE project_files SET content = NULL, storage_path = ?,"
+        " size_bytes = ?, updated_at = ? WHERE id = ?",
+        (relative, size, now, file_id))
+    db.execute("UPDATE projects SET updated_at = ? WHERE id = ?",
+               (now, project_id))
+    return {"id": file_id, "path": path, "size_bytes": size}

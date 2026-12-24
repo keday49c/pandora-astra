@@ -116,7 +116,8 @@ def test_api_musica_gera_lista_baixa_e_isola(app, owner):
 
 
 def test_api_musica_cota_diaria_do_plano_free(app, owner):
-    # Free = 5/dia por kind; a 6ª geração é 429 com mensagem honesta.
+    # Usuário comum Free = 5/dia por kind (OWNER tem Business); 6ª é 429.
+    owner = make_user(app, "comum@exemplo.com", "Comum")
     for seed in range(5):
         resp = owner.post("/api/v1/music/generate",
                           json={"bars": 2, "bpm": 180, "seed": seed})

@@ -30,7 +30,7 @@ from ..deps import current_user, get_settings, workspace_of
 from ..services import image_gen
 from ..services import jobs as jobs_service
 from ..services.quotas import (QuotaExceeded, record_usage,
-                               reserve_daily_kind, used_today_kind)
+                               reserve_daily_kind, used_today_kind, effective_plan_id)
 
 router = APIRouter(prefix="/api/v1/images", tags=["images"])
 
@@ -100,7 +100,7 @@ def image_status(request: Request):
                   "concurrency": 1},
         "quota": {"daily_limit": limit, "used_today": used,
                   "remaining_today": max(0, limit - used),
-                  "plan_id": user["plan_id"]},
+                  "plan_id": effective_plan_id(user)},
     }
 
 

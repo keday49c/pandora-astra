@@ -14,13 +14,14 @@ from fastapi.staticfiles import StaticFiles
 
 from . import db
 from .config import Settings, load_settings
-from .routers import (admin, artifacts, auth, billing, builder, conversations,
-                      design, executable, extensions, flow, images, local_ai,
-                      media, memories, mfa, misc, music, notifications,
-                      office, profile, projects, quality, research,
-                      studio3d, workspaces)
+from .routers import (admin, artifacts, auth, billing, builder, conversations, google_auth,
+                      design, downloads, executable, extensions, flow, guest, images, local_ai,
+                      media, memories, mfa, misc, music, notifications, office,
+                      openhands, profile, projects, quality, research,
+                      sandbox, studio3d, workspaces)
 from .security import SESSION_COOKIE, user_for_token
 from .services import ai as ai_service
+from .services import alerts as alerts_service
 from .services import automations as automations_service
 from .services import executable as executable_service
 from .services import image_gen as image_gen_service
@@ -28,7 +29,7 @@ from .services.observability import ObservabilityMiddleware
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = BASE_DIR / "frontend"
-VERSION = "0.6.1"
+VERSION = "0.7.3"
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -41,6 +42,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(_app):
         # Builder assíncrono: retoma fila e reembolsa jobs órfãos de restart.
         for resume in (builder.resume_pending_jobs,
+                       openhands.resume_pending_jobs,
                        image_gen_service.resume_pending_image_jobs,
                        media.resume_pending_video_jobs,
                        flow.resume_pending_flow_jobs,
@@ -59,6 +61,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         await automations_service.run_due(settings)
                     with contextlib.suppress(Exception):
                         flow.run_due_flows(settings)
+                    # Alertas externos: avalia erro repetido/jobs/
+                    # disco/GPU, registra e despacha e-mail deduplicado
+                    # para usaesuporte@gmail.com (status honesto).
+                    with contextlib.suppress(Exception):
+                        await asyncio.to_thread(
+                            alerts_service.evaluate_and_notify, settings)
             task = asyncio.create_task(_scheduler())
         try:
             yield
@@ -89,7 +97,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             request.method in {"POST", "PUT", "PATCH", "DELETE"}
             and path.startswith("/api/")
             and not path.startswith("/api/v1/webhooks/")
-            and request.cookies.get(SESSION_COOKIE)
+            and (request.cookies.get(SESSION_COOKIE)
+                 or request.cookies.get(guest.GUEST_COOKIE))
             and not request.headers.get("x-billing-token")
         ):
             origin = request.headers.get("origin", "")
@@ -109,7 +118,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "same-origin")
         response.headers.setdefault(
-            "Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+            "Permissions-Policy", "camera=(self), microphone=(self), geolocation=()")
         if request.url.scheme == "https" or request.headers.get(
                 "x-forwarded-proto") == "https":
             response.headers.setdefault(
@@ -136,9 +145,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             or path in {"/", "/entrar", "/login", "/cadastro", "/recuperar-senha",
                         "/redefinir-senha", "/termos", "/privacidade", "/confirmar-email",
                         "/verificar-email",
-                        "/styles.css", "/app.js", "/manifest.webmanifest",
+                        "/styles.css", "/app.js", "/openhands.css", "/openhands.js",
+                        "/voice-mode.css", "/voice-mode.js",
+                        "/baixar", "/baixar.js",
+                        "/manifest.webmanifest",
                         "/sw.js", "/offline.html"}
             or path.startswith("/assets/")
+            or path.startswith("/api/v1/downloads")
         )
         if not exempt:
             try:
@@ -215,12 +228,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     app.include_router(auth.router)
+    app.include_router(google_auth.router)
+    app.include_router(guest.router)
     app.include_router(projects.router)
     app.include_router(conversations.router)
     app.include_router(artifacts.router)
     app.include_router(memories.router)
     app.include_router(misc.router)
     app.include_router(builder.router)
+    app.include_router(openhands.router)
     app.include_router(billing.router)
     app.include_router(admin.router)
     app.include_router(profile.router)
@@ -229,10 +245,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(media.router)
     app.include_router(flow.router)
     app.include_router(design.router)
+    app.include_router(downloads.router)
     app.include_router(executable.router)
     app.include_router(music.router)
     app.include_router(notifications.router)
     app.include_router(research.router)
+    app.include_router(sandbox.router)
     app.include_router(studio3d.router)
     app.include_router(workspaces.router)
     app.include_router(local_ai.router)
@@ -266,6 +284,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         def index():
             return FileResponse(FRONTEND_DIR / "index.html", headers=NO_STORE)
 
+        @app.get("/baixar", include_in_schema=False)
+        def baixar():
+            return FileResponse(FRONTEND_DIR / "baixar.html", headers=NO_STORE)
+
+        @app.get("/baixar.js", include_in_schema=False)
+        def baixar_js():
+            return FileResponse(
+                FRONTEND_DIR / "baixar.js",
+                media_type="application/javascript", headers=NO_STORE)
+
         @app.get("/styles.css", include_in_schema=False)
         def styles():
             return FileResponse(FRONTEND_DIR / "styles.css", media_type="text/css", headers=NO_STORE)
@@ -294,6 +322,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 FRONTEND_DIR / "app.js", media_type="application/javascript",
                 headers=NO_STORE,
             )
+
+        @app.get("/openhands.css", include_in_schema=False)
+        def openhands_styles():
+            return FileResponse(FRONTEND_DIR / "openhands.css",
+                                media_type="text/css", headers=NO_STORE)
+
+        @app.get("/openhands.js", include_in_schema=False)
+        def openhands_script():
+            return FileResponse(FRONTEND_DIR / "openhands.js",
+                                media_type="application/javascript",
+                                headers=NO_STORE)
+
+        @app.get("/voice-mode.css", include_in_schema=False)
+        def voice_mode_styles():
+            return FileResponse(FRONTEND_DIR / "voice-mode.css",
+                                media_type="text/css", headers=NO_STORE)
+
+        @app.get("/voice-mode.js", include_in_schema=False)
+        def voice_mode_script():
+            return FileResponse(FRONTEND_DIR / "voice-mode.js",
+                                media_type="application/javascript",
+                                headers=NO_STORE)
 
     return app
 

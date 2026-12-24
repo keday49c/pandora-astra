@@ -45,6 +45,17 @@ CREATE TABLE IF NOT EXISTS users (
     updated_at TEXT,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS marketing_optins (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER REFERENCES users(id),
+    email TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL DEFAULT '',
+    interest TEXT NOT NULL DEFAULT 'geral',
+    source TEXT NOT NULL DEFAULT 'cadastro',
+    consented_at TEXT NOT NULL,
+    unsubscribed_at TEXT,
+    synced_at TEXT
+);
 CREATE TABLE IF NOT EXISTS workspaces (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     owner_id INTEGER NOT NULL REFERENCES users(id),
@@ -106,6 +117,24 @@ CREATE TABLE IF NOT EXISTS messages (
     content TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+-- Feedback gostei/não gostei por resposta da IA (David 2026-12-24):
+-- um voto por usuário/mensagem, com motivo opcional; alimenta o
+-- painel admin/qualidade. Apagar a mensagem/conversa apaga o voto.
+CREATE TABLE IF NOT EXISTS message_feedback (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    rating TEXT NOT NULL CHECK (rating IN ('like', 'dislike')),
+    reason TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (message_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_message_feedback_conv
+    ON message_feedback(conversation_id, id);
+CREATE INDEX IF NOT EXISTS idx_message_feedback_rating
+    ON message_feedback(rating, created_at);
 CREATE TABLE IF NOT EXISTS usage_ledger (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL REFERENCES users(id),
@@ -128,6 +157,27 @@ CREATE TABLE IF NOT EXISTS jobs (
 CREATE TABLE IF NOT EXISTS app_state (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
+);
+-- Modo visitante (David 2026-12-23): chat direto na tela inicial sem
+-- cadastro, sessão temporária isolada, limite pequeno backend-enforced.
+-- Só hashes de token/IP/dispositivo — nenhum dado de usuário acessível.
+CREATE TABLE IF NOT EXISTS guest_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    token_hash TEXT NOT NULL UNIQUE,
+    ip_hash TEXT NOT NULL,
+    device_hash TEXT NOT NULL DEFAULT '',
+    used INTEGER NOT NULL DEFAULT 0,
+    link_used INTEGER NOT NULL DEFAULT 0,
+    migrated_user_id INTEGER REFERENCES users(id),
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS guest_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guest_session_id INTEGER NOT NULL REFERENCES guest_sessions(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS admin_audit (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -237,6 +287,46 @@ CREATE INDEX IF NOT EXISTS idx_checkpoints_project ON project_checkpoints(projec
 CREATE INDEX IF NOT EXISTS idx_file_versions ON file_versions(project_id, file_id, id);
 CREATE INDEX IF NOT EXISTS idx_attachments_conversation ON attachments(conversation_id, id);
 CREATE INDEX IF NOT EXISTS idx_memories_owner ON memories(owner_id, enabled, id);
+-- OpenHands (Frente C): painel de programação com sessões e chat
+-- PRÓPRIOS, separados das conversas do chat principal. O motor de
+-- geração continua sendo o Builder (services/builder.py); aqui só
+-- ficam a sessão, as mensagens dela e o log seguro de eventos.
+-- Excluir o projeto não apaga a sessão (project_id vira NULL);
+-- excluir a sessão apaga mensagens/eventos dela, nunca o projeto.
+CREATE TABLE IF NOT EXISTS openhands_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    workspace_id INTEGER NOT NULL REFERENCES workspaces(id),
+    owner_id INTEGER NOT NULL REFERENCES users(id),
+    project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL,
+    title TEXT NOT NULL DEFAULT 'Nova sessão OpenHands',
+    kind TEXT NOT NULL DEFAULT 'code',
+    status TEXT NOT NULL DEFAULT 'idle',
+    last_job_id INTEGER,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS openhands_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id INTEGER NOT NULL REFERENCES openhands_sessions(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    job_id INTEGER,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS openhands_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id INTEGER NOT NULL REFERENCES openhands_sessions(id) ON DELETE CASCADE,
+    job_id INTEGER,
+    level TEXT NOT NULL DEFAULT 'info',
+    message TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_openhands_sessions_owner
+    ON openhands_sessions(owner_id, updated_at);
+CREATE INDEX IF NOT EXISTS idx_openhands_messages_session
+    ON openhands_messages(session_id, id);
+CREATE INDEX IF NOT EXISTS idx_openhands_events_session
+    ON openhands_events(session_id, id);
 CREATE TABLE IF NOT EXISTS automations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     workspace_id INTEGER NOT NULL REFERENCES workspaces(id),
@@ -282,6 +372,8 @@ _ADDED_COLUMNS = {
     ],
     "messages": [
         ("mode", "TEXT"),
+        # Edição de mensagem do usuário (editar e reenviar, 2026-12-24).
+        ("edited_at", "TEXT"),
     ],
     "users": [
         ("blocked", "INTEGER NOT NULL DEFAULT 0"),
@@ -301,6 +393,10 @@ _ADDED_COLUMNS = {
     ],
     "plans": [
         ("price_usd_cents", "INTEGER"),
+    ],
+    "guest_sessions": [
+        # Leitura de link no chat visitante (sandbox interno, frente B).
+        ("link_used", "INTEGER NOT NULL DEFAULT 0"),
     ],
     "projects": [
         ("kind", "TEXT NOT NULL DEFAULT 'project'"),
@@ -407,3 +503,12 @@ def execute(sql: str, params: tuple = ()) -> int:
         cur = conn.execute(sql, params)
         conn.commit()
         return cur.lastrowid
+
+
+def execute_count(sql: str, params: tuple = ()) -> int:
+    """Executa escrita com commit; retorna linhas afetadas (reserva atômica)."""
+    with _lock:
+        conn = get_conn()
+        cur = conn.execute(sql, params)
+        conn.commit()
+        return cur.rowcount

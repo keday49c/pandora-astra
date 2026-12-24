@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 
 from .. import db
 from ..deps import current_user, get_settings, workspace_of
+from ..services import governor
 from ..services import office as office_service
 from ..services import prompt_library
 from ..services.office import OfficeError
@@ -68,8 +69,10 @@ def _safe_filename(title: str, extension: str) -> str:
 def _download(request: Request, user, title: str, content: str, fmt: str,
               sheet_name: str = "Dados", source: str = "document") -> Response:
     try:
-        data, media_type, extension = office_service.export_document(
-            title, content, fmt, sheet_name)
+        with governor.slot("documents", get_settings(request).data_dir,
+                           timeout=15, caller="office_export", ceiling=4):
+            data, media_type, extension = office_service.export_document(
+                title, content, fmt, sheet_name)
     except OfficeError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     try:
@@ -187,9 +190,12 @@ def export_project(project_id: int, request: Request,
 def csv_summary(payload: CsvSummaryIn, request: Request):
     current_user(request)
     try:
-        summary = office_service.summarize_csv(
-            payload.content, has_header=payload.has_header,
-            delimiter=payload.delimiter)
+        with governor.slot("indexing", get_settings(request).data_dir,
+                           timeout=15, caller="office_csv_summary",
+                           ceiling=4):
+            summary = office_service.summarize_csv(
+                payload.content, has_header=payload.has_header,
+                delimiter=payload.delimiter)
     except OfficeError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"summary": summary}

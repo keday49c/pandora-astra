@@ -25,6 +25,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from ..deps import current_user, get_settings, workspace_of
+from ..services import governor
 from ..services import studio3d as studio
 from ..services.quotas import QuotaExceeded, record_usage, reserve_daily_kind
 
@@ -71,7 +72,13 @@ def _reserve_export(settings, user, workspace_id: int, fmt: str) -> None:
         raise HTTPException(status_code=429, detail=exc.message) from exc
 
 
-def _export_response(scene: dict, fmt: str) -> Response:
+def _export_response(settings, scene: dict, fmt: str) -> Response:
+    with governor.slot("render", settings.data_dir, timeout=15,
+                       caller="studio3d_export", ceiling=4):
+        return _export_response_locked(scene, fmt)
+
+
+def _export_response_locked(scene: dict, fmt: str) -> Response:
     name = re.sub(r"[^A-Za-z0-9_-]+", "-",
                   str(scene.get("name") or "cena-3d")).strip("-") or "cena-3d"
     if fmt == "obj":
@@ -176,7 +183,8 @@ def export_saved_scene(scene_id: int, request: Request,
                             detail="Formato inválido: use gltf ou obj.")
     _reserve_export(get_settings(request), user, row["workspace_id"], fmt)
     try:
-        return _export_response(json.loads(row["scene_json"]), fmt)
+        return _export_response(get_settings(request),
+                                json.loads(row["scene_json"]), fmt)
     except Exception:
         record_usage(user["id"], row["workspace_id"],
                      f"{EXPORT_KIND}_refund", -1,
@@ -198,7 +206,7 @@ def export_unsaved_scene(payload: ExportIn, request: Request):
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     _reserve_export(get_settings(request), user, workspace_of(user), fmt)
     try:
-        return _export_response(scene, fmt)
+        return _export_response(get_settings(request), scene, fmt)
     except Exception:
         record_usage(user["id"], workspace_of(user),
                      f"{EXPORT_KIND}_refund", -1,

@@ -27,6 +27,7 @@ from ..services import builder as builder_service
 from ..services import design as design_service
 from ..services import executable as executable_service
 from ..services import image_gen as image_gen_service
+from ..services import governor
 from ..services import jobs as jobs_service
 from ..services import media as media_service
 from ..services import research as research_service
@@ -38,8 +39,7 @@ from ..services.quotas import (
     check_storage_quota,
     daily_ai_limit,
     record_usage,
-    used_today_kind,
-)
+    used_today_kind, effective_plan_id)
 from .artifacts import _markdown_to_html
 from .projects import _create_checkpoint, _own_project, _project_dict
 
@@ -88,14 +88,16 @@ def _quota_429(fn) -> None:
 # Cota: reservada ao enfileirar, reembolsada uma única vez em falha.
 # ---------------------------------------------------------------------------
 
-_semaphore = threading.BoundedSemaphore(6)
-
-
 def _spawn(runner, settings, job_id: int, payload: dict) -> None:
     """Thread própria por job (loop asyncio dedicado): sobrevive ao fim da
-    requisição HTTP e não bloqueia o event loop do servidor."""
+    requisição HTTP e não bloqueia o event loop do servidor.
+
+    Governor: fila adaptativa ``documents`` com teto próprio de 6 (o
+    antigo semáforo fixo) — sob pressão de RAM o teto cai; timeout não
+    trava o job (segue e fica contabilizado). Cota intacta."""
     def _target():
-        with _semaphore:
+        with governor.slot("documents", settings.data_dir, timeout=300,
+                           caller="builder_job", ceiling=6):
             asyncio.run(runner(settings, job_id, payload))
     threading.Thread(target=_target, daemon=True,
                      name=f"builder-job-{job_id}").start()
@@ -118,6 +120,9 @@ async def _run_generate(settings, job_id: int, payload: dict) -> None:
     user_id = payload["user_id"]
     workspace_id = payload["workspace_id"]
     kind = payload["kind"]
+    gpu_asset = None
+    cover_tmp = None
+    cover_persisted = False
     if True:
         try:
             jobs_service.update_job(
@@ -138,6 +143,32 @@ async def _run_generate(settings, job_id: int, payload: dict) -> None:
             total = sum(len(f["content"].encode("utf-8"))
                         for f in result["files"])
             check_storage_quota(user, total)
+            if kind in builder_service.GAME_KINDS:
+                # Capa do jogo na GPU A10 (SDXL local), marcos 82-88
+                # entre a geração e a gravação. Nunca trava/falha o
+                # job: GPU ocupada/indisponível, timeout, cota de
+                # imagem ou storage viram fallback procedural honesto
+                # em gpu_asset, sem cobrar a cota de imagem.
+                existing_cover = None
+                if payload.get("project_id") is not None:
+                    existing_cover = db.query_one(
+                        "SELECT size_bytes FROM project_files"
+                        " WHERE project_id = ? AND path = ?",
+                        (payload["project_id"],
+                         builder_service.COVER_PATH))
+                gpu_asset, cover_tmp = builder_service.attempt_game_cover(
+                    settings, user, workspace_id, job_id, kind,
+                    payload["prompt"], result["name"],
+                    text_total_bytes=total,
+                    existing_cover_bytes=(
+                        existing_cover["size_bytes"]
+                        if existing_cover else 0),
+                    progress_cb=lambda progress, stage:
+                        jobs_service.update_job(
+                            job_id, progress=progress, stage=stage))
+                if cover_tmp is not None:
+                    result["files"] = builder_service.inject_cover_overlay(
+                        result["files"], result["name"])
             jobs_service.update_job(job_id, progress=90,
                                     stage="Gravando projeto e arquivos")
             now = now_iso()
@@ -160,6 +191,23 @@ async def _run_generate(settings, job_id: int, payload: dict) -> None:
                 )
             files = builder_service.write_project_files(
                 settings, project_id, result["files"])
+            if cover_tmp is not None:
+                # Binário com storage_path: preview/ZIP/executável já
+                # incluem; size_bytes conta na cota de storage.
+                files.append(builder_service.write_binary_project_file(
+                    settings, project_id, builder_service.COVER_PATH,
+                    cover_tmp))
+                cover_persisted = True
+                cover_tmp = None
+            if gpu_asset is not None:
+                # Ledger detail da capa (sucesso e fallback), no mesmo
+                # kind de detalhe dos jobs de imagem.
+                record_usage(
+                    user_id, workspace_id,
+                    f"{image_gen_service.KIND}_detail", 0,
+                    {"job_id": job_id, "project_id": project_id,
+                     "source": "builder_game_cover", "kind": kind,
+                     "gpu_asset": gpu_asset})
             artifact = None
             if kind == "document":
                 doc = next(f for f in result["files"]
@@ -179,7 +227,8 @@ async def _run_generate(settings, job_id: int, payload: dict) -> None:
             record_usage(user_id, workspace_id, "builder_generation_detail", 0,
                          {"kind": kind, "source": result["source"],
                           "project_id": project_id, "job_id": job_id,
-                          "usage": result["usage"]})
+                          "usage": result["usage"],
+                          "gpu_asset": gpu_asset})
             project_row = db.query_one(
                 "SELECT * FROM projects WHERE id = ?", (project_id,))
             outcome = {
@@ -187,6 +236,7 @@ async def _run_generate(settings, job_id: int, payload: dict) -> None:
                 "kind": kind,
                 "files": files,
                 "artifact": artifact,
+                "gpu_asset": gpu_asset,
                 "preview_url": f"/api/v1/projects/{project_id}/preview/",
                 "download_url": f"/api/v1/projects/{project_id}/download.zip",
                 "editor_url": f"/api/v1/projects/{project_id}",
@@ -204,9 +254,23 @@ async def _run_generate(settings, job_id: int, payload: dict) -> None:
                                     result=outcome, project_id=project_id)
         except Exception as exc:
             message = exc.message if isinstance(exc, QuotaExceeded) else str(exc)
+            if cover_tmp is not None:
+                cover_tmp.unlink(missing_ok=True)
             if jobs_service.finish_job(job_id, "failed", message[:300],
                                        error=message[:500]):
                 _refund(job_id, user_id, workspace_id, message)
+                if gpu_asset is not None \
+                        and gpu_asset.get("status") == "generated" \
+                        and not cover_persisted:
+                    # Capa gerada mas não entregue no projeto: a cota
+                    # de imagem volta (a do Builder já foi reembolsada
+                    # acima), uma única vez (finish_job protege).
+                    record_usage(
+                        user_id, workspace_id,
+                        f"{image_gen_service.KIND}_refund", -1,
+                        {"job_id": job_id,
+                         "source": "builder_game_cover",
+                         "reason": message[:200]})
 
 
 async def _run_edit(settings, job_id: int, payload: dict) -> None:
@@ -521,9 +585,7 @@ def capabilities(request: Request):
     web = research_service.web_status()
     import os as _os
     mfa_configured = bool(_os.environ.get("PANDORA_MFA_ENCRYPTION_KEY"))
-    backup_configured = bool(_os.environ.get("PANDORA_BACKUP_KEY")) and bool(
-        _os.environ.get("PANDORA_BACKUP_DIR")
-        or _os.environ.get("PANDORA_BACKUP_S3_BUCKET"))
+    backup_configured = bool(_os.environ.get("PANDORA_BACKUP_KEY"))
     caps = [
         {"id": "chat", "name": "Conversar", "status":
             "available" if ai_on else "unavailable",
@@ -538,6 +600,15 @@ def capabilities(request: Request):
                         "editor → preview isolado → editar por prompt/"
                         "manual → ZIP.",
          "reason": generation_note},
+        {"id": "openhands", "name": "OpenHands", "status": "available",
+         "endpoint": "/api/v1/openhands/sessions", "method": "POST",
+         "description": "Painel de programação com sessões e chat "
+                        "próprios: descrever → arquivos → árvore/editor "
+                        "→ preview isolado → checkpoint/edição por "
+                        "prompt → ZIP → executável (.exe/.apk), com "
+                        "progresso real, logs e terminal somente "
+                        "leitura. Mesmo motor e mesma cota do Builder.",
+         "reason": generation_note},
         {"id": "site_builder", "name": "Criar site", "status": "available",
          "endpoint": "/api/v1/builder/generate", "method": "POST",
          "kind": "site",
@@ -546,14 +617,20 @@ def capabilities(request: Request):
         {"id": "game_2d", "name": "Criar jogo 2D", "status": "available",
          "endpoint": "/api/v1/builder/generate", "method": "POST",
          "kind": "game",
-         "description": "Jogo Canvas/JS jogável no preview.",
+         "description": "Jogo Canvas/JS jogável no preview, com capa "
+                        "assets/capa.png gerada na GPU A10 (SDXL local) "
+                        "quando GPU e cota de imagem permitem; sem "
+                        "isso, visual procedural sem travar a criação.",
          "reason": generation_note},
         {"id": "game_3d", "name": "Criar jogo 3D", "status": "available",
          "endpoint": "/api/v1/builder/generate", "method": "POST",
          "kind": "game3d",
          "description": "Jogo 3D Three.js/WebGL jogável no preview "
                         "(teclado, mouse e toque), com HUD, objetivo e "
-                        "pontuação.",
+                        "pontuação, e capa assets/capa.png gerada na "
+                        "GPU A10 (SDXL local) quando GPU e cota de "
+                        "imagem permitem; sem isso, visual procedural "
+                        "sem travar a criação.",
          "reason": generation_note},
         {"id": "document", "name": "Escrever documento",
          "status": "available", "endpoint": "/api/v1/builder/generate",
@@ -692,13 +769,12 @@ def capabilities(request: Request):
         {"id": "backup", "name": "Backup criptografado",
          "status": "available" if backup_configured else "unavailable",
          "endpoint": "/api/v1/admin/backup/status", "method": "GET",
-         "description": "Backup SQLite+storage criptografado com "
-                        "restore testado (CLI/agendado na VM).",
+         "description": "Backup SQLite+storage criptografado na "
+                        "própria VM (F:\\PandoraAstra\\backups-agendados), "
+                        "diário, com retenção e restore testado.",
          "reason": None if backup_configured else
-                   "PANDORA_BACKUP_KEY e/ou destino fora da VM "
-                   "(PANDORA_BACKUP_DIR) não configurados; backup "
-                   "agendado só roda com chave e destino fora da VM.",
-         "stage": "chave guardada fora da VM, cópia com o David"},
+                   "Chave de backup ainda não configurada no servidor.",
+         "stage": "backup diário na própria VM, retenção de 14 cópias"},
         {"id": "notifications", "name": "Notificações",
          "status": "available", "endpoint": "/api/v1/notifications",
          "method": "GET",
@@ -720,7 +796,7 @@ def capabilities(request: Request):
                 user["id"], "builder_generation"),
             "automation_runs_today": used_today_kind(
                 user["id"], "automation_run"),
-            "plan_id": user["plan_id"],
+            "plan_id": effective_plan_id(user),
         },
     }
 

@@ -540,8 +540,9 @@ class ObservabilityMiddleware:
 # Alertas (observabilidade): avaliação determinística do snapshot
 # ---------------------------------------------------------------------------
 
-#: Limiares padrão dos alertas internos (sem envio externo: o OWNER vê
-#: no painel; envio por e-mail/webhook exige canal configurado pelo dono).
+#: Limiares padrão da avaliação de observabilidade. A avaliação é pura;
+#: quem registra e notifica por e-mail (usaesuporte@gmail.com, com
+#: deduplicação) é ``services/alerts.py``.
 ALERT_THRESHOLDS = {
     "error_rate_5xx_percent": 5.0,
     "min_requests_for_rate": 20,
@@ -595,6 +596,7 @@ def evaluate_alerts(snapshot: dict | None = None) -> dict:
         "requests_total": total,
         "errors_5xx": errors_5xx,
         "thresholds": dict(ALERT_THRESHOLDS),
-        "note": ("Alertas internos do painel do OWNER; nenhum envio "
-                 "externo sem canal configurado pelo proprietário."),
+        "note": ("Avaliação em memória; o registro persistido e o e-mail "
+                 "para usaesuporte@gmail.com (alta/crítica, deduplicado) "
+                 "ficam em services/alerts.py e no Painel Admin."),
     }

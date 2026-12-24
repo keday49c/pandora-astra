@@ -46,7 +46,7 @@ from datetime import datetime, timedelta, timezone
 
 from .. import db
 from ..security import now_iso
-from .quotas import plan_for_user, storage_used_bytes
+from .quotas import plan_for_user, storage_used_bytes, effective_plan_id
 
 # ---------------------------------------------------------------------------
 # Constantes / limites por plano (cota do plano, sem trava global)
@@ -248,7 +248,7 @@ def create_invite(user, email: str, role: str = "viewer",
     if pending is not None:
         raise CollabError("Já existe convite pendente para este e-mail.", 409)
     plan = plan_for_user(user)
-    limit = MEMBER_LIMITS_BY_PLAN.get(user["plan_id"], 3)
+    limit = MEMBER_LIMITS_BY_PLAN.get(effective_plan_id(user), 3)
     members = db.query_one(
         "SELECT COUNT(*) AS c FROM collab_members WHERE workspace_id = ?"
         " AND project_id = ?", (ws_id, proj_id))["c"]
@@ -906,7 +906,7 @@ def create_scene(user, workspace_id: int, raw_scene,
                               "de edição.", 404)
         workspace_id = int(project["workspace_id"])
     plan = plan_for_user(user)
-    limit = SCENE_LIMITS_BY_PLAN.get(user["plan_id"], 10)
+    limit = SCENE_LIMITS_BY_PLAN.get(effective_plan_id(user), 10)
     count = db.query_one(
         "SELECT COUNT(*) AS c FROM studio3d_scenes WHERE owner_id = ?",
         (user["id"],))["c"]

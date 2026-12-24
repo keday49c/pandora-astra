@@ -30,6 +30,8 @@ todos os serviços).
 """
 from __future__ import annotations
 
+from .quotas import effective_plan_id
+
 import ipaddress
 import socket
 import time
@@ -117,7 +119,7 @@ class LocalAIError(Exception):
 def endpoint_limit(user) -> int:
     if user["role"] == "OWNER":
         return OWNER_ENDPOINT_LIMIT
-    return PLAN_ENDPOINT_LIMITS.get(user["plan_id"], 1)
+    return PLAN_ENDPOINT_LIMITS.get(effective_plan_id(user), 1)
 
 
 # ---------------------------------------------------------------- validação
@@ -248,7 +250,7 @@ def list_endpoints(user) -> dict:
         "endpoints": [_dict(r) for r in rows],
         "quota": {"used": len(rows), "limit": limit,
                   "remaining": max(0, limit - len(rows)),
-                  "plan_id": user["plan_id"]},
+                  "plan_id": effective_plan_id(user)},
         "privacy": PRIVACY_POLICY,
     }
 

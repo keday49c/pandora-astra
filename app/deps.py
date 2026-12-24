@@ -44,12 +44,15 @@ def workspace_of(user) -> int:
 
 
 def public_user(user) -> dict:
+    from .services.quotas import effective_plan_id
     return {
         "id": user["id"],
         "email": user["email"],
         "name": user["name"],
         "role": user["role"],
-        "plan_id": user["plan_id"],
+        "plan_id": effective_plan_id(user),
+        "stored_plan_id": user["plan_id"],
+        "entitlement": "owner_business" if user["role"] == "OWNER" else "plan",
         "blocked": bool(user["blocked"]) if "blocked" in user.keys() else False,
         "terms_accepted_at": user["terms_accepted_at"] if "terms_accepted_at" in user.keys() else None,
         "bio": user["bio"] if "bio" in user.keys() else "",

@@ -1,18 +1,22 @@
-"""Extensões declarativas (seção 59).
+"""Extensões declarativas (seção 59) + marketplace de extensões/agentes.
 
-Integração (outra frente): ``app.include_router(extensions.router)``.
 Cota diária de chamadas de ferramenta (kind ``extension_tool``)
-reservada antes e reembolsada em falha.
+reservada antes e reembolsada em falha. O marketplace
+(``/marketplace/...``) é o catálogo curado declarativo de
+``services.marketplace``: instalar/remover/ativar por usuário,
+persistido em ``user_extensions``, com cota e plano mínimo
+conferidos no backend.
 """
 from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from ..deps import current_user, get_settings, workspace_of
 from ..services import extensions as svc
+from ..services import marketplace as market_svc
 from ..services.quotas import QuotaExceeded, record_usage, reserve_daily_kind
 
 router = APIRouter(prefix="/api/v1/extensions", tags=["extensions"])
@@ -43,6 +47,12 @@ class CallIn(BaseModel):
     input: Any = None
 
 
+class MarketplaceInstallIn(BaseModel):
+    # None = conceder as permissões declaradas do item (ação explícita
+    # de instalar); lista = conceder só essas (subconjunto declarado).
+    granted_permissions: list[str] | None = Field(default=None, max_length=10)
+
+
 def _call(fn, *args, **kwargs):
     try:
         return fn(*args, **kwargs)
@@ -54,6 +64,37 @@ def _call(fn, *args, **kwargs):
 def list_extensions(request: Request):
     user = current_user(request)
     return _call(svc.list_extensions, user)
+
+
+@router.get("/marketplace/catalog")
+def marketplace_catalog(request: Request, q: str = "", category: str = "",
+                        kind: str = ""):
+    """Catálogo visível com o estado de instalação do próprio usuário."""
+    user = current_user(request)
+    return _call(market_svc.catalog, user, q, category, kind)
+
+
+@router.post("/marketplace/{slug}/install")
+def marketplace_install(slug: str, payload: MarketplaceInstallIn,
+                        request: Request, response: Response):
+    user = current_user(request)
+    item, created = _call(market_svc.install_item, user, slug,
+                          payload.granted_permissions)
+    response.status_code = 201 if created else 200
+    return {"item": item, "created": created}
+
+
+@router.patch("/marketplace/{slug}")
+def marketplace_set_enabled(slug: str, payload: EnabledIn, request: Request):
+    user = current_user(request)
+    item = _call(market_svc.set_item_enabled, user, slug, payload.enabled)
+    return {"item": item}
+
+
+@router.delete("/marketplace/{slug}")
+def marketplace_remove(slug: str, request: Request):
+    user = current_user(request)
+    return _call(market_svc.remove_item, user, slug)
 
 
 @router.get("/example")

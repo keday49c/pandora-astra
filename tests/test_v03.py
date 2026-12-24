@@ -226,14 +226,24 @@ def test_anexo_texto_entra_no_contexto_e_e_consumido(tmp_path, monkeypatch):
         f"/api/v1/conversations/{conv['id']}/attachments").json()["attachments"] == []
 
 
-def test_anexo_binario_sem_fingir_analise_e_tipos_recusados(tmp_path, monkeypatch):
+def test_anexo_imagem_real_vai_para_visao_e_tipos_recusados(tmp_path, monkeypatch):
+    # Atualizado na frente voz/câmera/anexos: magic bytes conferidos no
+    # upload (PNG falso é recusado) e imagem real vai como input_image
+    # para análise visual — não é mais "binário sem análise".
     capture = {}
     client = _ai_client(tmp_path, monkeypatch, capture=capture)
     conv = client.post("/api/v1/conversations", json={}).json()["conversation"]
 
-    up = client.post(
+    fake = client.post(
         f"/api/v1/conversations/{conv['id']}/attachments",
         files={"file": ("foto.png", b"\x89PNG-fake", "image/png")},
+    )
+    assert fake.status_code == 422
+
+    png_real = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+    up = client.post(
+        f"/api/v1/conversations/{conv['id']}/attachments",
+        files={"file": ("foto.png", png_real, "image/png")},
     )
     assert up.status_code == 201
     assert up.json()["attachment"]["has_extracted_text"] is False
@@ -247,8 +257,10 @@ def test_anexo_binario_sem_fingir_analise_e_tipos_recusados(tmp_path, monkeypatc
     client.post(f"/api/v1/chat/conversations/{conv['id']}/stream",
                 json={"content": "O que tem na foto?"})
     sent = capture["history"][-1]["content"]
-    assert "foto.png" in sent
-    assert "não afirme ter analisado" in sent
+    assert isinstance(sent, list)
+    assert "foto.png" in sent[0]["text"]
+    assert sent[1]["type"] == "input_image"
+    assert sent[1]["image_url"].startswith("data:image/png;base64,")
 
 
 def test_anexo_isolamento_e_limite(tmp_path):

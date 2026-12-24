@@ -662,6 +662,13 @@ def _settings_paths() -> tuple[Path, Path, Path]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Carrega .env (PANDORA_ENV_FILE) para verify/restore enxergarem a
+    # chave igual ao create; sem imprimir segredo nenhum.
+    try:
+        from ..config import _load_dotenv
+        _load_dotenv()
+    except Exception:
+        pass
     parser = argparse.ArgumentParser(prog="pandora-backup")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("keygen", help="imprime uma chave nova para o ambiente")

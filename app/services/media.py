@@ -13,11 +13,19 @@ Honestidade operacional — nada aqui simula resultado:
   Sem provedor: ``MediaUnavailable`` (503) com o motivo e a instrução de
   fallback do frontend (speechSynthesis do navegador, rotulado).
 * Transcrição: whisper.cpp (``whisper-cli`` + modelo) ou CLI
-  ``openai-whisper`` se existirem na máquina. Na VM hoje não há nenhum
-  dos dois (provado em 2026-12-23) → 503 honesto até instalar um deles.
+  ``openai-whisper`` se existirem na máquina. Na VM o whisper.cpp
+  portátil vive em ``F:\\PandoraAstra\\toolchain\\whisper`` (binário +
+  modelo ggml, descoberto automaticamente; env tem prioridade).
+  Sem nenhum dos dois → 503 honesto, nenhum texto inventado.
 * Vídeo: montagem real com ffmpeg (slideshow de imagens/texto com
   legendas queimadas, áudio opcional de artefato ou narração TTS),
   job assíncrono com marcos reais, cota reservada e reembolso em falha.
+  Encoder: ``h264_nvenc`` (GPU NVIDIA) quando o ffmpeg o lista em
+  ``-encoders`` (detecção com cache por binário); sem NVENC, ou se ele
+  falhar na execução, remonta uma vez com ``libx264`` (CPU) e registra
+  o motivo — resultado do job, ledger e capabilities declaram o encoder
+  realmente usado (``video_encoder``/``encoder_hardware``/
+  ``encoder_fallback_reason``), nunca presumem GPU.
   Na VM o ffmpeg existe fora do PATH
   (``F:\\Operacao_24x7\\tools\\ffmpeg\\bin\\ffmpeg.exe``); a descoberta
   aceita ``PANDORA_FFMPEG_PATH`` e esse caminho conhecido como fallback.
@@ -40,6 +48,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import uuid
 import wave
 from pathlib import Path
@@ -86,6 +95,14 @@ class MediaError(Exception):
     """Falha real de execução de um provedor disponível (→ HTTP 502)."""
 
 
+class _EncoderExecutionError(MediaError):
+    """O ffmpeg falhou codificando (segmento/montagem).
+
+    Separada das demais MediaError (imagem corrompida, fonte, TTS) para
+    o fallback NVENC→CPU só repetir o que trocar de encoder pode curar.
+    """
+
+
 def _env(name: str) -> str:
     return os.environ.get(name, "").strip()
 
@@ -122,6 +139,104 @@ def find_ffprobe(ffmpeg: str | None = None) -> str | None:
     return None
 
 
+# ---------------------------------------------------------------------------
+# Encoder de vídeo: NVENC (GPU) quando o ffmpeg prova que tem, senão CPU
+# ---------------------------------------------------------------------------
+
+VIDEO_ENCODER_GPU = "h264_nvenc"
+VIDEO_ENCODER_CPU = "libx264"
+
+# Cache por caminho do binário: `ffmpeg -encoders` roda uma vez por
+# processo/binário (capabilities e cada job reusam o resultado).
+_ENCODER_CACHE: dict[str, dict] = {}
+_ENCODER_CACHE_LOCK = threading.Lock()
+
+
+def reset_video_encoder_cache() -> None:
+    """Limpa o cache de detecção (testes e troca de binário)."""
+    with _ENCODER_CACHE_LOCK:
+        _ENCODER_CACHE.clear()
+
+
+def _parse_encoder_names(output: str) -> set[str]:
+    """Nomes da 2ª coluna de `ffmpeg -encoders` (só vídeo, flag V)."""
+    names: set[str] = set()
+    for line in (output or "").splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and len(parts[0]) == 6 and parts[0].startswith("V"):
+            names.add(parts[1])
+    return names
+
+
+def detect_video_encoder(ffmpeg: str | None = None) -> dict:
+    """Encoder que será usado, provado por `ffmpeg -encoders` (cache).
+
+    Retorna ``video_encoder``/``encoder_hardware``/
+    ``encoder_fallback_reason``/``nvenc_available``. Sem ffmpeg, encoder
+    ``None`` com o motivo — nunca declara GPU sem prova. Listado em
+    ``-encoders`` ainda pode falhar na execução (driver/GPU ocupada);
+    esse caso é tratado no retry de ``build_slideshow``.
+    """
+    ffmpeg = ffmpeg or find_ffmpeg()
+    if not ffmpeg:
+        return {
+            "video_encoder": None, "encoder_hardware": None,
+            "nvenc_available": False,
+            "encoder_fallback_reason": (
+                "ffmpeg não encontrado (defina PANDORA_FFMPEG_PATH); "
+                "nenhum encoder de vídeo disponível."),
+        }
+    with _ENCODER_CACHE_LOCK:
+        cached = _ENCODER_CACHE.get(ffmpeg)
+    if cached is not None:
+        return dict(cached)
+    try:
+        result = _run([ffmpeg, "-hide_banner", "-encoders"], timeout=30)
+        if result.returncode != 0:
+            raise MediaError(
+                (result.stderr or result.stdout or "").strip()[-300:]
+                or f"código {result.returncode}")
+        names = _parse_encoder_names(result.stdout)
+    except MediaError as exc:
+        detected = {
+            "video_encoder": VIDEO_ENCODER_CPU, "encoder_hardware": "cpu",
+            "nvenc_available": False,
+            "encoder_fallback_reason": (
+                f"Não foi possível listar os encoders do ffmpeg "
+                f"({exc}); usando {VIDEO_ENCODER_CPU} (CPU)."),
+        }
+    else:
+        if VIDEO_ENCODER_GPU in names:
+            detected = {
+                "video_encoder": VIDEO_ENCODER_GPU,
+                "encoder_hardware": "gpu", "nvenc_available": True,
+                "encoder_fallback_reason": None,
+            }
+        else:
+            detected = {
+                "video_encoder": VIDEO_ENCODER_CPU,
+                "encoder_hardware": "cpu", "nvenc_available": False,
+                "encoder_fallback_reason": (
+                    f"{VIDEO_ENCODER_GPU} não listado por "
+                    f"`ffmpeg -encoders` neste servidor; usando "
+                    f"{VIDEO_ENCODER_CPU} (CPU)."),
+            }
+    with _ENCODER_CACHE_LOCK:
+        _ENCODER_CACHE[ffmpeg] = detected
+    return dict(detected)
+
+
+def _encoder_args(encoder: str) -> list[str]:
+    """Argumentos de encode H.264 por encoder (qualidade equivalente)."""
+    if encoder == VIDEO_ENCODER_GPU:
+        # p4 = preset equilibrado do NVENC; VBR com CQ 21 ≈ CRF 20 do x264.
+        return ["-c:v", VIDEO_ENCODER_GPU, "-preset", "p4",
+                "-rc", "vbr", "-cq", "21", "-b:v", "0",
+                "-pix_fmt", "yuv420p"]
+    return ["-c:v", VIDEO_ENCODER_CPU, "-preset", "veryfast",
+            "-crf", "20", "-pix_fmt", "yuv420p"]
+
+
 def find_font() -> str | None:
     configured = _env("PANDORA_MEDIA_FONT")
     if configured:
@@ -151,10 +266,37 @@ def _edge_tts_binary() -> str | None:
     return shutil.which("edge-tts")
 
 
+# Toolchain portátil instalada na VM (2026-12-23): whisper.cpp CPU x64
+# + modelo ggml multilingue. Env sempre tem prioridade; isto é só
+# descoberta, igual ao ffmpeg conhecido acima.
+_KNOWN_WHISPER_BINARIES = (
+    r"F:\PandoraAstra\toolchain\whisper\Release\whisper-cli.exe",
+    r"F:\PandoraAstra\toolchain\whisper\whisper-cli.exe",
+)
+_KNOWN_WHISPER_MODELS = (
+    r"F:\PandoraAstra\toolchain\whisper\models\ggml-small-q5_1.bin",
+    r"F:\PandoraAstra\toolchain\whisper\ggml-small-q5_1.bin",
+    r"F:\PandoraAstra\toolchain\whisper\models\ggml-base.bin",
+    r"F:\PandoraAstra\toolchain\whisper\ggml-base.bin",
+)
+
+
 def _whisper_cpp() -> tuple[str, str] | None:
-    binary = _env("PANDORA_WHISPER_PATH") or shutil.which("whisper-cli") or ""
-    model = _env("PANDORA_WHISPER_MODEL")
-    if binary and model and Path(binary).is_file() and Path(model).is_file():
+    configured_binary = _env("PANDORA_WHISPER_PATH")
+    configured_model = _env("PANDORA_WHISPER_MODEL")
+    if configured_binary or configured_model:
+        # Configuração explícita manda: se apontar para caminho
+        # inexistente, indisponível honesto (sem cair p/ outro binário).
+        if (configured_binary and configured_model
+                and Path(configured_binary).is_file()
+                and Path(configured_model).is_file()):
+            return configured_binary, configured_model
+        return None
+    binary = shutil.which("whisper-cli") or next(
+        (c for c in _KNOWN_WHISPER_BINARIES if Path(c).is_file()), "")
+    model = next(
+        (c for c in _KNOWN_WHISPER_MODELS if Path(c).is_file()), "")
+    if binary and model:
         return binary, model
     return None
 
@@ -223,6 +365,7 @@ def capabilities() -> dict:
     provider, reason = tts_provider()
     t_provider, t_reason = transcribe_provider()
     ffmpeg = find_ffmpeg()
+    encoder = detect_video_encoder(ffmpeg)
     return {
         "tts": {
             "available": provider is not None,
@@ -252,6 +395,12 @@ def capabilities() -> dict:
                 "ffmpeg não encontrado (defina PANDORA_FFMPEG_PATH). "
                 "Sem ffmpeg nenhum vídeo é montado nem simulado."
             ),
+            # Encoder provado por `ffmpeg -encoders` (cache): GPU só é
+            # declarada quando h264_nvenc está listado de verdade.
+            "video_encoder": encoder["video_encoder"],
+            "encoder_hardware": encoder["encoder_hardware"],
+            "nvenc_available": encoder["nvenc_available"],
+            "encoder_fallback_reason": encoder["encoder_fallback_reason"],
             "caption_font_found": find_font() is not None,
         },
     }
@@ -448,13 +597,22 @@ def synthesize_tts(text: str, *, voice: str = "", rate: int = 0,
 # ---------------------------------------------------------------------------
 
 def _to_wav_16k(source: Path, target: Path) -> Path:
+    # whisper.cpp exige WAV 16 kHz mono 16-bit. Um WAV de outra taxa
+    # (ex.: TTS SAPI a 22050 Hz) precisa converter igual a não-WAV.
     if source.suffix.lower() == ".wav":
-        return source
+        try:
+            with wave.open(str(source), "rb") as wav:
+                if (wav.getframerate() == 16000 and wav.getnchannels() == 1
+                        and wav.getsampwidth() == 2):
+                    return source
+        except Exception:
+            pass  # ilegível p/ stdlib: ffmpeg decide ou falha honesto
     ffmpeg = find_ffmpeg()
     if not ffmpeg:
         raise MediaUnavailable(
-            "Áudio não-WAV precisa de ffmpeg para converter a 16 kHz "
-            "(defina PANDORA_FFMPEG_PATH) ou envie um WAV.")
+            "Áudio fora de WAV 16 kHz mono precisa de ffmpeg para "
+            "converter (defina PANDORA_FFMPEG_PATH) ou envie um WAV "
+            "16 kHz mono.")
     result = _run([ffmpeg, "-y", "-i", str(source), "-ar", "16000",
                    "-ac", "1", str(target)], timeout=300)
     if result.returncode != 0 or not target.is_file():
@@ -484,7 +642,8 @@ def transcribe_audio(data: bytes, filename: str, *,
             prefix = tmp_dir / "transcricao"
             result = _run(
                 [binary, "-m", model, "-f", str(wav), "-l", lang or "pt",
-                 "-otxt", "-of", str(prefix), "--no-timestamps"],
+                 "-t", "8", "-otxt", "-of", str(prefix),
+                 "--no-timestamps"],
                 timeout=1800)
             txt = prefix.with_suffix(".txt")
             if result.returncode != 0 or not txt.is_file():
@@ -587,12 +746,72 @@ def _check_image_decodable(ffmpeg: str, image: Path, index: int) -> None:
             f"Imagem do slide {index + 1} inválida ou corrompida.")
 
 
+def _run_encode(command: list[str], *, timeout: int):
+    """Roda um encode do ffmpeg rotulando a falha como de encoder."""
+    try:
+        return _run(command, timeout=timeout)
+    except MediaError as exc:
+        raise _EncoderExecutionError(str(exc)) from exc
+
+
 def build_slideshow(settings: Settings, *, job_id: int, input_dir: Path,
                     spec: dict) -> dict:
-    """Monta o MP4 de verdade. Levanta MediaUnavailable/MediaError."""
+    """Monta o MP4 de verdade. Levanta MediaUnavailable/MediaError.
+
+    Usa ``h264_nvenc`` (GPU) quando detectado; sem NVENC, ou se ele
+    falhar codificando, remonta uma única vez com ``libx264`` (CPU).
+    O retorno prova o encoder usado: ``video_encoder``,
+    ``encoder_hardware`` e ``encoder_fallback_reason`` (motivo honesto
+    do CPU, ``None`` quando a GPU codificou).
+    """
     ffmpeg = find_ffmpeg()
     if not ffmpeg:
         raise MediaUnavailable(capabilities()["video"]["reason"])
+    detected = detect_video_encoder(ffmpeg)
+    encoder = detected["video_encoder"]
+    try:
+        built = _build_slideshow_with_encoder(
+            settings, job_id=job_id, input_dir=input_dir, spec=spec,
+            ffmpeg=ffmpeg, encoder=encoder)
+    except _EncoderExecutionError as gpu_exc:
+        if encoder != VIDEO_ENCODER_GPU:
+            raise
+        # NVENC listado mas falhou na execução (driver, GPU ocupada,
+        # sessão esgotada): uma remontagem completa em CPU, registrada.
+        jobs_service.update_job(
+            job_id, status="running", progress=10,
+            stage=f"{VIDEO_ENCODER_GPU} falhou; remontando com "
+                  f"{VIDEO_ENCODER_CPU} (CPU)")
+        try:
+            built = _build_slideshow_with_encoder(
+                settings, job_id=job_id, input_dir=input_dir, spec=spec,
+                ffmpeg=ffmpeg, encoder=VIDEO_ENCODER_CPU)
+        except MediaError as cpu_exc:
+            raise MediaError(
+                f"{cpu_exc} (após falha do {VIDEO_ENCODER_GPU}: "
+                f"{gpu_exc})") from cpu_exc
+        built.update({
+            "video_encoder": VIDEO_ENCODER_CPU,
+            "encoder_hardware": "cpu",
+            "encoder_fallback_reason": (
+                f"{VIDEO_ENCODER_GPU} detectado, mas falhou na "
+                f"execução ({str(gpu_exc)[:300]}); vídeo remontado "
+                f"com {VIDEO_ENCODER_CPU} (CPU)."),
+        })
+        return built
+    built.update({
+        "video_encoder": encoder,
+        "encoder_hardware": detected["encoder_hardware"],
+        "encoder_fallback_reason": detected["encoder_fallback_reason"],
+    })
+    return built
+
+
+def _build_slideshow_with_encoder(settings: Settings, *, job_id: int,
+                                  input_dir: Path, spec: dict,
+                                  ffmpeg: str, encoder: str) -> dict:
+    """Montagem completa (segmentos + final) com um encoder só."""
+    encoder_args = _encoder_args(encoder)
     slides = spec["slides"]
     width, height = VIDEO_FORMATS[spec["format"]]
     total_seconds = sum(float(s["seconds"]) for s in slides)
@@ -644,12 +863,12 @@ def build_slideshow(settings: Settings, *, job_id: int, input_dir: Path,
                        f"color=c={color}:s={width}x{height}:r=30:"
                        f"d={seconds}"]
         command += ["-vf", ",".join(filters), "-t", str(seconds),
-                    "-an", "-c:v", "libx264", "-preset", "veryfast",
-                    "-crf", "20", str(segment)]
-        result = _run(command, timeout=min(600, 120 + int(seconds * 10)))
+                    "-an", *encoder_args, str(segment)]
+        result = _run_encode(
+            command, timeout=min(600, 120 + int(seconds * 10)))
         if result.returncode != 0 or not segment.is_file():
-            raise MediaError(
-                f"ffmpeg falhou no slide {index + 1}: "
+            raise _EncoderExecutionError(
+                f"ffmpeg ({encoder}) falhou no slide {index + 1}: "
                 + (result.stderr or "")[-500:])
         segments.append(segment)
 
@@ -686,19 +905,21 @@ def build_slideshow(settings: Settings, *, job_id: int, input_dir: Path,
         "-filter_complex", "[1:a]apad[aout]",
         "-map", "0:v", "-map", "[aout]",
         "-t", str(total_seconds),
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
-        "-pix_fmt", "yuv420p", "-r", "30",
+        *encoder_args, "-r", "30",
         "-c:a", "aac", "-b:a", "160k", "-ar", "44100", "-ac", "2",
         "-movflags", "+faststart", str(output),
     ]
-    result = _run(command, timeout=1200)
+    result = _run_encode(command, timeout=1200)
     if result.returncode != 0 or not output.is_file() \
             or output.stat().st_size == 0:
-        raise MediaError("ffmpeg falhou na montagem final: "
-                         + (result.stderr or "")[-500:])
+        raise _EncoderExecutionError(
+            f"ffmpeg ({encoder}) falhou na montagem final: "
+            + (result.stderr or "")[-500:])
     data = output.read_bytes()
     if data[4:8] != b"ftyp":
-        raise MediaError("Saída do ffmpeg não é um MP4 válido (sem ftyp).")
+        raise _EncoderExecutionError(
+            f"Saída do ffmpeg ({encoder}) não é um MP4 válido "
+            "(sem ftyp).")
     probe = _probe_video(find_ffprobe(ffmpeg), output)
     return {
         "mp4": data, "size_bytes": len(data),
@@ -719,7 +940,8 @@ def execute_video_job(settings: Settings, job_id: int, payload: dict) -> None:
         if user is None:
             raise MediaError("Usuário do job não existe mais.")
         spec = json.loads((input_dir / "spec.json").read_text("utf-8"))
-        with governor.slot("media", settings.data_dir, timeout=120):
+        with governor.slot("media", settings.data_dir, timeout=120,
+                           caller="media_video_render", ceiling=3):
             built = build_slideshow(settings, job_id=job_id,
                                     input_dir=input_dir, spec=spec)
         jobs_service.update_job(job_id, status="running", progress=92,
@@ -739,7 +961,13 @@ def execute_video_job(settings: Settings, job_id: int, payload: dict) -> None:
                          {"job_id": job_id, "artifact_id": artifact_id,
                           "size_bytes": built["size_bytes"],
                           "duration_seconds": built["duration_seconds"],
-                          "audio_source": built["audio_source"]})
+                          "audio_source": built["audio_source"],
+                          # Prova do encoder realmente usado (GPU/CPU e
+                          # motivo do fallback, quando houve).
+                          "video_encoder": built["video_encoder"],
+                          "encoder_hardware": built["encoder_hardware"],
+                          "encoder_fallback_reason":
+                              built["encoder_fallback_reason"]})
     except Exception as exc:  # falha real → status + reembolso único
         if jobs_service.finish_job(job_id, "failed", str(exc)[:300],
                                    error=str(exc)[:500]):

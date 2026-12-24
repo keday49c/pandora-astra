@@ -17,8 +17,7 @@ from ..services.quotas import (
     daily_ai_limit,
     plan_for_user,
     storage_used_bytes,
-    token_totals,
-)
+    token_totals, effective_plan_id)
 
 router = APIRouter(prefix="/api/v1", tags=["misc"])
 
@@ -32,7 +31,7 @@ def list_plans(request: Request):
         plan = dict(row)
         price = billing_service.plan_price_cents(plan["id"])
         plan["price_brl_cents"] = price  # null = preço ainda não ativado
-        plan["is_current"] = plan["id"] == user["plan_id"]
+        plan["is_current"] = plan["id"] == effective_plan_id(user)
         plans.append(plan)
     return {"plans": plans, "billing": billing_service.billing_status(settings)}
 

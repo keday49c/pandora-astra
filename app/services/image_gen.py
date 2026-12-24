@@ -27,6 +27,9 @@ tocado nesta frente — o coordenador pode promover p/ Settings depois):
 - PANDORA_IMAGE_PYTHON=<python>      (o que tem torch/diffusers;
                                       padrão: o Python do servidor)
 - PANDORA_IMAGE_TIMEOUT_SECONDS=300
+- PANDORA_IMAGE_GPU_WAIT_SECONDS=120 (espera máx. na fila p/ uso
+                                     embutido, ex. capa de jogo;
+                                     além disso, fallback do chamador)
 - PANDORA_IMAGE_DAILY_LIMIT=N        (override operacional/teste)
 - PANDORA_IMAGE_VAE_FP32=1           (só se a prova mostrar NaN/preto)
 """
@@ -39,6 +42,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from .. import db
@@ -51,8 +55,7 @@ from .quotas import (
     plan_for_user,
     record_usage,
     storage_used_bytes,
-    used_today_kind,
-)
+    used_today_kind, effective_plan_id)
 
 KIND = "image_generation"
 MODEL_NAME = "SDXL-base-1.0 (local, GPU A10)"
@@ -84,12 +87,54 @@ SIZE_PRESETS = {
 
 # Fila da GPU única: 1 geração por vez em todo o servidor. Quem espera
 # fica 'queued' com progresso 0 — posição real calculável pelo banco.
+# TODA geração SDXL passa por este semáforo (job de imagem e capa de
+# jogo do Builder): nunca duas gerações ao mesmo tempo na A10.
 _gpu_semaphore = threading.BoundedSemaphore(1)
-_ESTIMATED_PNG_BYTES = 4 * 1024 * 1024  # pré-checagem de storage
+ESTIMATED_PNG_BYTES = 4 * 1024 * 1024  # pré-checagem de storage
+_ESTIMATED_PNG_BYTES = ESTIMATED_PNG_BYTES
 
 
 class ImageUnavailable(Exception):
     """Modelo/GPU indisponível — vira 503 honesto, sem cota nem job."""
+
+
+class GpuBusy(Exception):
+    """GPU ocupada além do tempo de espera — quem chama decide o
+    fallback (a capa de jogo segue procedural, sem travar o job)."""
+
+
+def gpu_wait_timeout_seconds() -> float:
+    """Espera máxima na fila da GPU p/ usos embutidos (capa de jogo).
+
+    O job de imagem espera sem teto (fila própria, progresso 0); a capa
+    do Builder não pode travar a criação do jogo, então espera no
+    máximo isto (padrão 120s ≈ várias imagens à frente) e cai para o
+    fallback procedural honesto. Override: PANDORA_IMAGE_GPU_WAIT_SECONDS.
+    """
+    try:
+        return min(3600.0, max(
+            0.0, float(_env("PANDORA_IMAGE_GPU_WAIT_SECONDS", "120"))))
+    except ValueError:
+        return 120.0
+
+
+@contextmanager
+def gpu_slot(timeout_seconds: float | None = None):
+    """Ocupa a GPU única (o mesmo semáforo do job de imagem).
+
+    ``timeout_seconds=None`` espera sem teto (job de imagem, que tem
+    fila própria); com teto, levanta GpuBusy se a GPU seguir ocupada.
+    """
+    if timeout_seconds is None:
+        _gpu_semaphore.acquire()
+    elif not _gpu_semaphore.acquire(timeout=max(0.0, timeout_seconds)):
+        raise GpuBusy(
+            f"GPU A10 ocupada por mais de {timeout_seconds:.0f}s "
+            "(fila de imagens).")
+    try:
+        yield
+    finally:
+        _gpu_semaphore.release()
 
 
 def _env(name: str, default: str = "") -> str:
@@ -178,7 +223,7 @@ def image_daily_limit(settings: Settings, user) -> int:
             return max(0, int(override))
         except ValueError:
             pass
-    limit = IMAGE_DAILY_LIMITS.get(user["plan_id"])
+    limit = IMAGE_DAILY_LIMITS.get(effective_plan_id(user))
     if limit is None:  # plano futuro/desconhecido: teto de IA do plano
         limit = daily_ai_limit(settings, user)
     return limit
@@ -336,10 +381,11 @@ def run_image_job(settings: Settings, job_id: int, payload: dict) -> None:
     """Executa o job na fila da GPU (1 por vez) com progresso real."""
     user_id = payload["user_id"]
     workspace_id = payload["workspace_id"]
-    with _gpu_semaphore:  # fila única da A10
+    with gpu_slot():  # fila única da A10 (sem teto: job tem fila própria)
         try:
-            with governor.slot("render", settings.data_dir,
-                               timeout=60) as _acquired:
+            with governor.slot("render", settings.data_dir, timeout=60,
+                               caller="image_generate",
+                               ceiling=2) as _acquired:
                 # Governor é contabilidade/proteção (sem trava global):
                 # se o slot não vier, a fila única acima já serializa.
                 jobs_service.update_job(

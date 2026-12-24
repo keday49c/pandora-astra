@@ -287,7 +287,7 @@ def test_prompts_crud_categorias_favoritos_uso(app, owner):
     assert patched.json()["prompt"]["tags"] == ["resumo"]
 
     usage = owner.get("/api/v1/office/prompts/usage").json()["usage"]
-    assert usage["items"] == 2 and usage["item_limit"] == 50
+    assert usage["items"] == 2 and usage["item_limit"] == 10_000  # OWNER Business
     assert usage["prompts_bytes"] > 0
     assert usage["storage_used_bytes"] >= usage["prompts_bytes"]
 
@@ -304,7 +304,7 @@ def test_prompts_crud_categorias_favoritos_uso(app, owner):
 
 
 def test_prompts_cota_itens_e_armazenamento(owner, monkeypatch):
-    monkeypatch.setitem(prompt_library.ITEM_LIMITS_BY_PLAN, "free", 2)
+    monkeypatch.setitem(prompt_library.ITEM_LIMITS_BY_PLAN, "business", 2)  # OWNER
     for index in range(2):
         resp = owner.post("/api/v1/office/prompts", json={
             "title": f"P{index}", "content": "conteúdo"})
@@ -314,8 +314,8 @@ def test_prompts_cota_itens_e_armazenamento(owner, monkeypatch):
     assert resp.status_code == 429
     assert "Limite de 2 prompts" in resp.json()["detail"]
 
-    monkeypatch.setitem(prompt_library.ITEM_LIMITS_BY_PLAN, "free", 50)
-    db.execute("UPDATE plans SET storage_bytes = 10 WHERE id = 'free'")
+    monkeypatch.setitem(prompt_library.ITEM_LIMITS_BY_PLAN, "business", 50)
+    db.execute("UPDATE plans SET storage_bytes = 10 WHERE id = 'business'")
     resp = owner.post("/api/v1/office/prompts", json={
         "title": "Grande", "content": "x" * 500})
     assert resp.status_code == 429

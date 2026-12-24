@@ -65,6 +65,15 @@ class Settings:
     # mail.lamayoai.com) via identidade gerenciada da VM — sem chave.
     azure_email_endpoint: str = ""
     azure_email_sender: str = ""
+    # Pasta do instalador Windows publicado p/ download (build na VM).
+    downloads_dir: Path | None = None
+    # Sandbox interno (frente B): leitura de link no chat com anti-SSRF
+    # e execução isolada de código. Desligável por env sem deploy de código.
+    link_fetch_enabled: bool = True
+    sandbox_enabled: bool = True
+    # Login com Google (OAuth): credenciais só via ambiente protegido.
+    google_oauth_client_id: str = ""
+    google_oauth_client_secret: str = ""
 
     @property
     def db_path(self) -> Path:
@@ -123,4 +132,12 @@ def load_settings() -> Settings:
             "AZURE_EMAIL_ENDPOINT", ""
         ).strip().rstrip("/"),
         azure_email_sender=os.environ.get("AZURE_EMAIL_SENDER", "").strip(),
+        downloads_dir=(Path(os.environ["PANDORA_DOWNLOADS_DIR"]).expanduser()
+                       if os.environ.get("PANDORA_DOWNLOADS_DIR") else None),
+        link_fetch_enabled=_env_bool("PANDORA_LINK_FETCH_ENABLED", True),
+        sandbox_enabled=_env_bool("PANDORA_SANDBOX_ENABLED", True),
+        google_oauth_client_id=os.environ.get(
+            "GOOGLE_OAUTH_CLIENT_ID", "").strip(),
+        google_oauth_client_secret=os.environ.get(
+            "GOOGLE_OAUTH_CLIENT_SECRET", "").strip(),
     )

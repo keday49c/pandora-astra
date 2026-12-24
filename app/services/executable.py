@@ -905,7 +905,8 @@ def spawn_build(settings: Settings, job_id: int, payload: dict,
                 builder_override=None) -> None:
     def _target():
         with _build_semaphore, governor.slot(
-                "media", settings.data_dir, timeout=300):
+                "media", settings.data_dir, timeout=300,
+                caller="executable_build", ceiling=2):
             run_build_job(settings, job_id, payload,
                           builder_override=builder_override)
     threading.Thread(target=_target, daemon=True,

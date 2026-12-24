@@ -1,4 +1,4 @@
-# Pandora Astra - backup criptografado fora da VM + restore testado.
+# Pandora Astra - backup criptografado na propria VM (F:) + restore testado.
 #
 # O que faz: chama `python -m app.services.backup create` (snapshot
 # consistente do SQLite + storage, manifesto com hashes, criptografia
@@ -8,9 +8,8 @@
 # Pre-requisitos (ambiente da VM, FORA do repo - nunca neste script):
 #   PANDORA_BACKUP_KEY  chave base64 (python -m app.services.backup keygen)
 #                       Guardar copia FORA da VM: sem ela nao restaura.
-#   PANDORA_BACKUP_DIR  pasta FORA da VM (sincronizada OneDrive/Google
-#                       Drive ou compartilhamento de rede). Sem ela o
-#                       backup fica dentro da VM e o script avisa.
+#   PANDORA_BACKUP_DIR  opcional; padrao F:\PandoraAstra\backups-agendados
+#                       na propria VM (decisao do David, ha espaco no F:).
 #   (opcional) PANDORA_BACKUP_S3_* se ja existir bucket/credencial.
 # As variaveis podem estar no ambiente da maquina/usuario ou no .env do
 # app (PANDORA_ENV_FILE); o CLI carrega o .env via load_settings.
@@ -25,7 +24,7 @@
 #   .\Backup-Pandora.ps1 -RestoreTest    # cria + testa restore do novo
 #   .\Backup-Pandora.ps1 -VerifyOnly     # so testa o backup mais novo
 param(
-    [string]$Root = "F:\PandoraAstra",
+    [string]$Root = "F:\PandoraAstra\repo",
     [string]$PythonExe = "",
     [int]$Retention = 14,
     [switch]$RestoreTest,
@@ -42,8 +41,11 @@ if ($InstallSchedule) {
     $trigger = New-ScheduledTaskTrigger -Daily -At 03:00
     $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable `
         -ExecutionTimeLimit (New-TimeSpan -Hours 2)
+    $principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" `
+        -LogonType ServiceAccount -RunLevel Highest
     Register-ScheduledTask -TaskName "PandoraAstraBackup" -Action $action `
-        -Trigger $trigger -Settings $settings -Force | Out-Null
+        -Trigger $trigger -Settings $settings -Principal $principal `
+        -Force | Out-Null
     Write-Host "Tarefa PandoraAstraBackup agendada: todo dia as 03:00 (backup + restore testado)."
     exit 0
 }
@@ -78,9 +80,15 @@ function Invoke-BackupCli {
 $stamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
 Add-Content -Path $logFile -Value "[$stamp] Backup-Pandora iniciado (VerifyOnly=$VerifyOnly RestoreTest=$RestoreTest)"
 
-if (-not $env:PANDORA_BACKUP_DIR -and -not $env:PANDORA_BACKUP_S3_BUCKET) {
-    Write-Warning "PANDORA_BACKUP_DIR/S3 nao definidos neste ambiente: se tambem nao estiverem no .env, o backup fica DENTRO da VM."
+if (-not $env:PANDORA_BACKUP_DIR) {
+    $env:PANDORA_BACKUP_DIR = Join-Path (Split-Path $Root -Parent) "backups-agendados"
 }
+New-Item -ItemType Directory -Force -Path $env:PANDORA_BACKUP_DIR | Out-Null
+# Defaults de producao (tarefa SYSTEM nao herda o ambiente do app)
+$BaseDir = Split-Path $Root -Parent
+if (-not $env:PANDORA_ENV_FILE) { $env:PANDORA_ENV_FILE = Join-Path $BaseDir ".env" }
+if (-not $env:PANDORA_DATA_DIR) { $env:PANDORA_DATA_DIR = Join-Path $BaseDir "data" }
+if (-not $env:PANDORA_STORAGE_DIR) { $env:PANDORA_STORAGE_DIR = Join-Path $BaseDir "data\storage" }
 
 $backupFile = $null
 if (-not $VerifyOnly) {
@@ -94,7 +102,7 @@ if (-not $VerifyOnly) {
 if ($RestoreTest -or $VerifyOnly) {
     # Localiza o backup mais novo no destino configurado (ou no padrao).
     $dest = $env:PANDORA_BACKUP_DIR
-    if (-not $dest) { $dest = Join-Path $Root "data\backups" }
+    if (-not $dest) { $dest = Join-Path (Split-Path $Root -Parent) "backups-agendados" }
     $latest = Get-ChildItem -Path $dest -Filter "pandora-backup-*.enc" `
         -ErrorAction SilentlyContinue |
         Sort-Object Name -Descending | Select-Object -First 1

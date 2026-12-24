@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 
 from ..deps import current_user, get_settings, workspace_of
 from ..services import design as design_service
+from ..services import governor
 from ..services.design import (BrandKitNotFound, DesignAIUnavailable,
                                DesignNotFound, DesignQuotaExceeded,
                                PngUnavailable)
@@ -156,8 +157,10 @@ def export_design(design_id: int, request: Request, format: str = "png",
     user = current_user(request)
     design = _call(design_service.get_design, user, design_id)
     try:
-        data, media_type, extension = design_service.export_design(
-            design["canvas"], format, scale)
+        with governor.slot("render", get_settings(request).data_dir,
+                           timeout=15, caller="design_export", ceiling=4):
+            data, media_type, extension = design_service.export_design(
+                design["canvas"], format, scale)
     except PngUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except ValueError as exc:
@@ -194,10 +197,14 @@ def apply_brand_kit(design_id: int, payload: ApplyBrandKitIn,
 async def generate_poster(payload: GeneratePosterIn, request: Request):
     user = current_user(request)
     try:
-        return await design_service.generate_poster(
-            get_settings(request), user, workspace_of(user), payload.prompt,
-            fmt=payload.format, name=payload.name,
-            brand_kit_id=payload.brand_kit_id, direction=payload.direction)
+        async with governor.async_slot(
+                "documents", get_settings(request).data_dir, timeout=30,
+                caller="design_poster", ceiling=4):
+            return await design_service.generate_poster(
+                get_settings(request), user, workspace_of(user),
+                payload.prompt, fmt=payload.format, name=payload.name,
+                brand_kit_id=payload.brand_kit_id,
+                direction=payload.direction)
     except (DesignNotFound, BrandKitNotFound) as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except DesignQuotaExceeded as exc:

@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from .. import db
 from ..deps import current_user, get_settings, workspace_of
 from ..security import now_iso
+from ..services import governor
 from ..services import music as music_service
 from ..services import studio3d as collab
 from ..services.quotas import QuotaExceeded, record_usage, reserve_daily_kind
@@ -88,10 +89,12 @@ def generate(payload: GenerateIn, request: Request):
     except QuotaExceeded as exc:
         raise HTTPException(status_code=429, detail=exc.message) from exc
     try:
-        result = music_service.compose(
-            style=payload.style, bpm=payload.bpm, scale=payload.scale,
-            root=payload.root, bars=payload.bars, seed=payload.seed,
-            volumes=payload.volumes)
+        with governor.slot("media", settings.data_dir, timeout=15,
+                           caller="music_generate", ceiling=4):
+            result = music_service.compose(
+                style=payload.style, bpm=payload.bpm, scale=payload.scale,
+                root=payload.root, bars=payload.bars, seed=payload.seed,
+                volumes=payload.volumes)
         title = payload.title.strip() or (
             f"{result['style_label']} em {payload.root} "
             f"({result['scale_label']}, {result['bpm']} BPM)")

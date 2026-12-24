@@ -45,7 +45,7 @@ from ..config import Settings
 from ..security import now_iso
 from . import ai as ai_service
 from .quotas import (QuotaExceeded, check_ai_quota, plan_for_user,
-                     record_usage, storage_used_bytes)
+                     record_usage, storage_used_bytes, effective_plan_id)
 
 # ---------------------------------------------------------------------------
 # Formatos (seção 15) e direções visuais (seção 47)
@@ -330,11 +330,11 @@ def _clean_name(name: str, label: str = "Nome") -> str:
 # Cotas / armazenamento
 # ---------------------------------------------------------------------------
 def design_limit(user) -> int:
-    return DESIGN_LIMITS_BY_PLAN.get(user["plan_id"], DEFAULT_DESIGN_LIMIT)
+    return DESIGN_LIMITS_BY_PLAN.get(effective_plan_id(user), DEFAULT_DESIGN_LIMIT)
 
 
 def brand_kit_limit(user) -> int:
-    return BRAND_KIT_LIMITS_BY_PLAN.get(user["plan_id"],
+    return BRAND_KIT_LIMITS_BY_PLAN.get(effective_plan_id(user),
                                         DEFAULT_BRAND_KIT_LIMIT)
 
 
@@ -366,7 +366,7 @@ def usage(user) -> dict:
         (user["id"],))["n"]
     plan = plan_for_user(user)
     return {
-        "plan_id": user["plan_id"],
+        "plan_id": effective_plan_id(user),
         "designs": int(designs), "design_limit": design_limit(user),
         "brand_kits": int(kits), "brand_kit_limit": brand_kit_limit(user),
         "design_storage_bytes": design_storage_bytes(user["id"]),

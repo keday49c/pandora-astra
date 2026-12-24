@@ -18,13 +18,14 @@ from .. import db
 from ..deps import current_user, get_settings
 from ..security import create_password_reset_token, delete_user_sessions, now_iso
 from ..services import billing as billing_service
-from ..services import governor
-from ..services.quotas import ai_used_today, storage_used_bytes, token_totals
+from ..services import alerts as alerts_service
+from ..services import governor, observability
+from ..services.quotas import (COST_NOTE, ai_used_today, cost_block,
+                               storage_used_bytes, token_totals)
 
 router = APIRouter(prefix="/api/v1/admin", tags=["admin"])
 SUPPORT_EMAIL = "usaesuporte@gmail.com"
 ACTIVE = ("active", "trialing", "authorized", "approved", "paid")
-
 
 def owner(request: Request):
     user = current_user(request)
@@ -73,7 +74,7 @@ def _usage_by(sql_group: str) -> list[dict]:
 
 
 def _token_summary() -> dict:
-    total_in = total_out = total = today = responses = 0
+    total_in = total_out = total = today = responses = without = 0
     for row in db.query_all(
             "SELECT metadata, created_at FROM usage_ledger WHERE kind='ai_usage'"):
         try:
@@ -82,6 +83,7 @@ def _token_summary() -> dict:
             continue
         usage = meta.get("usage") if isinstance(meta, dict) else None
         if not isinstance(usage, dict):
+            without += 1
             continue
         responses += 1
         total_in += int(usage.get("input_tokens") or 0)
@@ -93,7 +95,135 @@ def _token_summary() -> dict:
     return {"input_tokens": total_in, "output_tokens": total_out,
             "total_tokens": total, "total_tokens_today": today,
             "responses_with_usage": responses,
-            "cost_note": "Preço oficial do GPT-6.3 Astra ainda não publicado; tokens são reais, custo monetário não é estimado."}
+            "responses_without_usage": without,
+            "cost": cost_block(),
+            "cost_note": COST_NOTE}
+
+
+def _sanitized_errors(error_rows: list[dict]) -> list[dict]:
+    for row in error_rows:
+        if row.get("error"):
+            row["error"] = observability.sanitize_text(
+                row["error"], max_len=500)
+    return error_rows
+
+
+def _observability_summary(error_limit: int = 20) -> dict:
+    snapshot = observability.observability_snapshot(error_limit)
+    evaluation = observability.evaluate_alerts(snapshot)
+    counters = snapshot["counters"]
+    latencies = sorted(
+        ({"series": key, **stats}
+         for key, stats in snapshot["latencies"].items()),
+        key=lambda item: item.get("p95_ms") or 0, reverse=True)
+    return {
+        "started_at": snapshot["started_at"],
+        "uptime_seconds": snapshot["uptime_seconds"],
+        "requests_total": evaluation["requests_total"],
+        "errors_5xx": evaluation["errors_5xx"],
+        "error_rate_5xx_percent": round(
+            100.0 * evaluation["errors_5xx"] / evaluation["requests_total"],
+            2) if evaluation["requests_total"] else 0.0,
+        "counters": counters,
+        "latencies_top_p95": latencies[:10],
+        "recent_errors": snapshot["recent_errors"],
+        "evaluation": evaluation,
+        "note": snapshot["note"],
+    }
+
+
+def _health_detailed(request: Request) -> dict:
+    """Health detalhado (OWNER): banco, disco, filas, governor, e-mail,
+    IA, billing, manutenção e alertas — só fatos, nenhum segredo."""
+    settings = get_settings(request)
+    from ..main import VERSION
+    checks: dict[str, bool] = {}
+    try:
+        checks["database"] = bool(db.query_one("SELECT 1 ok"))
+    except Exception:
+        checks["database"] = False
+    resources = governor.measure(settings.data_dir)
+    disk = resources["disk"]
+    checks["storage_writable_space"] = disk["free_bytes"] > 0
+    checks["disk_above_alert_threshold"] = not (
+        disk["total_bytes"] and (
+            disk["free_bytes"] / disk["total_bytes"]
+            < alerts_service.DISK_FREE_RATIO_MIN
+            or disk["free_bytes"] < alerts_service.DISK_FREE_BYTES_MIN))
+    jobs_by_status = {row["label"]: row["value"] for row in rows(
+        "SELECT status label, COUNT(*) value FROM jobs GROUP BY status")}
+    failed_last_hour = one(
+        "SELECT COUNT(*) c FROM jobs WHERE status='failed'"
+        " AND updated_at >= datetime('now', '-1 hour')")["c"]
+    email_configured = bool(settings.azure_email_endpoint
+                            and settings.azure_email_sender)
+    return {
+        "status": "ok" if checks["database"] else "degraded",
+        "version": VERSION,
+        "generated_at": now_iso(),
+        "checks": checks,
+        "maintenance": maintenance(),
+        "resources": resources,
+        "jobs_by_status": jobs_by_status,
+        "failed_jobs_last_hour": failed_last_hour,
+        "observability": _observability_summary(),
+        "alerts": alerts_service.summary(),
+        "email": {
+            "configured": email_configured,
+            "status": "configured" if email_configured
+            else "not_configured",
+            "alert_recipient": alerts_service.ALERT_RECIPIENT,
+            "route": "Azure Communication Email (identidade gerenciada)",
+        },
+        "provider": {
+            "configured": settings.ai_configured,
+            "deployment": settings.azure_deployment or None,
+            "auth_mode": "api_key" if settings.azure_api_key else
+            "managed_identity" if settings.azure_use_managed_identity
+            else None,
+        },
+        "billing": billing_service.billing_status(settings),
+        "cost": cost_block(),
+    }
+
+
+@router.get("/health/detailed")
+def health_detailed(request: Request):
+    owner(request)
+    return _health_detailed(request)
+
+
+@router.get("/alerts")
+def list_alerts(request: Request, status: str = "", limit: int = 50):
+    owner(request)
+    return {"alerts": alerts_service.list_alerts(limit=limit, status=status),
+            "summary": alerts_service.summary()}
+
+
+@router.post("/alerts/check")
+def check_alerts(request: Request):
+    """Avalia sinais críticos agora, registra e despacha e-mail
+    deduplicado para usaesuporte@gmail.com (status honesto)."""
+    admin = owner(request)
+    result = alerts_service.evaluate_and_notify(get_settings(request))
+    audit(admin["id"], "alerts_check", "system", "alerts", {
+        "recorded_count": result["recorded_count"],
+        "dispatch": {k: result["dispatch"][k] for k in
+                     ("sent", "failed", "not_configured",
+                      "skipped_cooldown")},
+    })
+    return result
+
+
+@router.post("/alerts/{alert_id}/resolve")
+def resolve_alert(alert_id: int, request: Request):
+    admin = owner(request)
+    alert = alerts_service.resolve_alert(alert_id)
+    if alert is None:
+        raise HTTPException(404, "Alerta não encontrado.")
+    audit(admin["id"], "alert_resolve", "system_alert", alert_id,
+          {"kind": alert["kind"]})
+    return {"ok": True, "alert": alert}
 
 
 @router.get("/backup/status")
@@ -102,7 +232,9 @@ def backup_status(request: Request):
     último arquivo no destino local, sem expor chave nem caminho
     completo. Restore é CLI testado (services/backup.py)."""
     owner(request)
-    dest = os.environ.get("PANDORA_BACKUP_DIR", "").strip()
+    settings = get_settings(request)
+    dest = os.environ.get("PANDORA_BACKUP_DIR", "").strip() or str(
+        settings.data_dir.parent / "backups-agendados")
     files = []
     if dest:
         from pathlib import Path as _Path
@@ -118,10 +250,12 @@ def backup_status(request: Request):
             } for p in entries[:5]]
     return {
         "key_configured": bool(os.environ.get("PANDORA_BACKUP_KEY")),
-        "destination_configured": bool(
-            dest or os.environ.get("PANDORA_BACKUP_S3_BUCKET")),
+        "destination_configured": True,
         "destination_kind": ("s3" if os.environ.get(
-            "PANDORA_BACKUP_S3_BUCKET") else "dir" if dest else None),
+            "PANDORA_BACKUP_S3_BUCKET") else "vm_local"),
+        "destination_label": "F:\\PandoraAstra\\backups-agendados (VM)",
+        "schedule": "diário às 03:00 (tarefa PandoraAstraBackup)",
+        "retention": int(os.environ.get("PANDORA_BACKUP_RETENTION", "14")),
         "recent_backups": files,
         "restore": "CLI: python -m app.services.backup restore "
                    "(restore testado em ambiente isolado)",
@@ -161,10 +295,12 @@ def overview(request: Request):
         "usage_by_service": _usage_by("kind"),
         "tokens": _token_summary(),
         "resources": governor.measure(settings.data_dir),
+        "observability": _observability_summary(),
+        "alerts": alerts_service.summary(),
         "billing": billing_service.billing_status(settings),
-        "recent_errors": rows(
+        "recent_errors": _sanitized_errors(rows(
             "SELECT id,kind,status,error,updated_at FROM jobs WHERE status='failed'"
-            " ORDER BY id DESC LIMIT 10"),
+            " ORDER BY id DESC LIMIT 10")),
         "recent_webhooks": rows(
             "SELECT id,provider,event_id,event_type,signature_valid,status,created_at,processed_at"
             " FROM billing_events ORDER BY id DESC LIMIT 10"),
@@ -197,11 +333,15 @@ def list_users(request: Request, q: str = "", plan_id: str = "", status: str = "
         tuple([now_iso()] + params),
     )
     plans = {r["id"]: dict(r) for r in db.query_all("SELECT * FROM plans")}
+    from ..services.quotas import effective_plan_id
     for user in users:
+        user["effective_plan_id"] = effective_plan_id(user)
+        user["entitlement"] = ("owner_business" if user["role"] == "OWNER"
+                               else "plan")
         user["ai_messages_today"] = ai_used_today(user["id"])
-        user["ai_daily_limit"] = plans.get(user["plan_id"], {}).get("daily_ai_messages")
+        user["ai_daily_limit"] = plans.get(user["effective_plan_id"], {}).get("daily_ai_messages")
         user["storage_used_bytes"] = storage_used_bytes(user["id"])
-        user["storage_limit_bytes"] = plans.get(user["plan_id"], {}).get("storage_bytes")
+        user["storage_limit_bytes"] = plans.get(user["effective_plan_id"], {}).get("storage_bytes")
         user["tokens"] = token_totals(user["id"])
         user["subscriptions"] = rows(
             "SELECT provider,external_id,plan_id,status,current_period_end,updated_at"
@@ -328,6 +468,7 @@ def usage(request: Request):
     owner(request)
     return {
         "tokens": _token_summary(),
+        "cost": cost_block(),
         "by_service": _usage_by("kind"),
         "by_plan": rows(
             "SELECT u.plan_id label, COUNT(*) entries, COALESCE(SUM(l.quantity),0) quantity,"
@@ -344,6 +485,50 @@ def usage(request: Request):
             "SELECT l.id,l.user_id,u.name user_name,u.email user_email,u.plan_id,"
             "l.kind,l.quantity,l.metadata,l.created_at FROM usage_ledger l"
             " JOIN users u ON u.id=l.user_id ORDER BY l.id DESC LIMIT 200"),
+    }
+
+
+@router.get("/message-feedback")
+def message_feedback(request: Request, rating: str = "", limit: int = 100):
+    """Qualidade das respostas: gostei/não gostei dos usuários (OWNER).
+
+    Totais reais do banco + votos recentes com trecho da resposta e
+    motivo opcional — base para melhorar prompts/modos, sem inventar
+    métrica. ``rating=like|dislike`` filtra a lista."""
+    owner(request)
+    if rating not in ("", "like", "dislike"):
+        raise HTTPException(422, "rating deve ser like ou dislike.")
+    limit = max(1, min(limit, 500))
+    totals = one(
+        "SELECT COUNT(*) total,"
+        " COALESCE(SUM(rating='like'),0) likes,"
+        " COALESCE(SUM(rating='dislike'),0) dislikes,"
+        " COALESCE(SUM(substr(created_at,1,10)=date('now')),0) today"
+        " FROM message_feedback")
+    total = int(totals.get("total") or 0)
+    likes = int(totals.get("likes") or 0)
+    items = rows(
+        "SELECT f.id,f.rating,f.reason,f.created_at,f.updated_at,"
+        " f.message_id,f.conversation_id,c.title conversation_title,"
+        " u.id user_id,u.name user_name,u.email user_email,u.plan_id,"
+        " substr(m.content,1,400) message_excerpt,m.mode"
+        " FROM message_feedback f"
+        " JOIN messages m ON m.id=f.message_id"
+        " JOIN conversations c ON c.id=f.conversation_id"
+        " JOIN users u ON u.id=f.user_id"
+        " WHERE (?='' OR f.rating=?)"
+        " ORDER BY f.updated_at DESC, f.id DESC LIMIT ?",
+        (rating, rating, limit))
+    return {
+        "totals": {**totals,
+                   "like_rate": (likes / total) if total else None},
+        "by_mode": rows(
+            "SELECT COALESCE(m.mode,'') mode,COUNT(*) total,"
+            " COALESCE(SUM(f.rating='like'),0) likes,"
+            " COALESCE(SUM(f.rating='dislike'),0) dislikes"
+            " FROM message_feedback f JOIN messages m ON m.id=f.message_id"
+            " GROUP BY COALESCE(m.mode,'') ORDER BY total DESC"),
+        "items": items,
     }
 
 
@@ -433,14 +618,17 @@ def system(request: Request):
                    "storage_free_bytes": disk.free},
         "maintenance": maintenance(),
         "resources": governor.measure(settings.data_dir),
+        "health_detailed": _health_detailed(request),
+        "observability": _observability_summary(),
+        "alerts": alerts_service.summary(),
         "billing": billing_service.billing_status(settings),
         "provider": {"configured": settings.ai_configured,
                      "deployment": settings.azure_deployment or None,
                      "auth_mode": "api_key" if settings.azure_api_key else
                      "managed_identity" if settings.azure_use_managed_identity else None},
-        "recent_errors": rows(
+        "recent_errors": _sanitized_errors(rows(
             "SELECT id,user_id,kind,status,error,created_at,updated_at FROM jobs"
-            " WHERE status='failed' ORDER BY id DESC LIMIT 50"),
+            " WHERE status='failed' ORDER BY id DESC LIMIT 50")),
         "recent_webhooks": rows(
             "SELECT id,provider,event_id,event_type,signature_valid,status,detail,created_at,processed_at"
             " FROM billing_events ORDER BY id DESC LIMIT 50"),
