@@ -3,6 +3,73 @@
 
 const $ = (sel) => document.querySelector(sel);
 const API = "/api/v1"; // prefixo real das rotas existentes (app/routers/)
+/* Rotas bilíngues: a mesma SPA é servida em PT (/planos) e EN
+   (/en/planos). Toda decisão de rota usa routePath() (sem o prefixo
+   /en) e todo redirect interno usa localizedPath(), senão /en/cadastro,
+   /en/termos, /en/planos etc. caíam no visitante/home. */
+function uiLang() {
+  try {
+    const q = new URLSearchParams(location.search).get("lang");
+    if (q && q.toLowerCase().startsWith("en")) return "en";
+    if (q && q.toLowerCase().startsWith("pt")) return "pt";
+  } catch {}
+  if (/^\/en(\/|$)/.test(location.pathname)) return "en";
+  try {
+    const stored = localStorage.getItem("pandora-lang") || "";
+    if (stored.toLowerCase().startsWith("en")) return "en";
+  } catch {}
+  return document.documentElement.lang === "en" ? "en" : "pt";
+}
+function routePath(pathname = location.pathname) {
+  if (pathname === "/en") return "/";
+  return pathname.startsWith("/en/") ? pathname.slice(3) : pathname;
+}
+function localizedPath(path) {
+  if (uiLang() !== "en") return path;
+  return path === "/" ? "/en" : "/en" + path;
+}
+// Bloco Google inteiro (divisor "ou" + botão + texto de termos) nasce
+// oculto e só aparece junto, com credencial configurada (status real).
+fetch(`${API}/auth/google/status`).then((r) => r.json()).then((st) => {
+  if (st.configured) document.querySelectorAll("[data-google-auth]")
+    .forEach((b) => { b.hidden = false; });
+}).catch(() => {});
+
+/* Contador de visitas + beacon + presença (padrão Gaia): o beacon
+   confirma humano no navegador; heartbeat de 30s mostra sessões ativas
+   no admin. Sem IP/UA bruto no servidor (hash com salt rotativo). */
+const visitSessionId = (() => {
+  try {
+    let id = sessionStorage.getItem("pandora-visit-session");
+    if (!id) {
+      id = (crypto.randomUUID ? crypto.randomUUID()
+        : String(Date.now()) + Math.random().toString(16).slice(2));
+      sessionStorage.setItem("pandora-visit-session", id);
+    }
+    return id;
+  } catch (e) { return ""; }
+})();
+let visitPath = location.pathname || "/";
+let visitLastPath = "", visitLastAt = 0;
+function visitBeacon(path, heartbeat = false) {
+  visitPath = path;
+  if (!heartbeat) {
+    const now = Date.now();
+    if (path === visitLastPath && now - visitLastAt < 10000) return;
+    visitLastPath = path; visitLastAt = now;
+  }
+  fetch(`${API}/visits/beacon`, {
+    method: "POST", keepalive: true,
+    headers: { "Content-Type": "application/json", "X-Requested-With": "PandoraAstra" },
+    body: JSON.stringify({ path, session_id: visitSessionId, heartbeat }),
+  }).catch(() => {});
+}
+const VISIT_VIEW_PATHS = { home: "/", plans: "/planos", admin: "/admin", profile: "/perfil" };
+visitBeacon(visitPath);
+setInterval(() => { if (!document.hidden) visitBeacon(visitPath, true); }, 30000);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) visitBeacon(visitPath, true);
+});
 
 /* =====================================================================
    HOOKS DE INTEGRAÇÃO (frentes de backend/pagamentos ligam aqui)
@@ -41,22 +108,22 @@ const CHECKOUT_CONFIG = {
 /* Preços aprovados pelo David em 2026-12-23 (centavos BRL/mês).
    Usados como catálogo visual; preço/cotas vindos da API têm prioridade. */
 const PLAN_CATALOG = [
-  { id: "free", name: "Free", price_brl_cents: 0,
+  { id: "free", name: "Free", price_brl_cents: 0, price_usd_cents: 0,
     daily_ai_messages: 5, max_projects: 1, storage_bytes: 20 * 1024 ** 2,
-    tagline: "Para testar a Pandora Astra, sem pagar nada" },
-  { id: "starter", name: "Starter", price_brl_cents: 1990,
+    tagline: "Amostra do potencial: qualidade real, limites de quantidade" },
+  { id: "starter", name: "Starter", price_brl_cents: 1990, price_usd_cents: 490,
     daily_ai_messages: 20, max_projects: 3, storage_bytes: 100 * 1024 ** 2,
     tagline: "Para começar a criar com IA" },
-  { id: "creator", name: "Creator", price_brl_cents: 4990, featured: true,
+  { id: "creator", name: "Creator", price_brl_cents: 4990, price_usd_cents: 990, featured: true,
     daily_ai_messages: 100, max_projects: 15, storage_bytes: 1024 ** 3,
     tagline: "Para criadores e freelancers" },
-  { id: "pro", name: "Pro", price_brl_cents: 9990,
+  { id: "pro", name: "Pro", price_brl_cents: 9990, price_usd_cents: 1990,
     daily_ai_messages: 300, max_projects: 50, storage_bytes: 5 * 1024 ** 3,
     tagline: "Para profissionais e uso intenso" },
-  { id: "ultra", name: "Ultra", price_brl_cents: 19990,
+  { id: "ultra", name: "Ultra", price_brl_cents: 19990, price_usd_cents: 3990,
     daily_ai_messages: 1000, max_projects: 200, storage_bytes: 25 * 1024 ** 3,
     tagline: "Potência máxima para produção" },
-  { id: "business", name: "Business", price_brl_cents: 49990,
+  { id: "business", name: "Business", price_brl_cents: 49990, price_usd_cents: 9990,
     daily_ai_messages: 3000, max_projects: 1000, storage_bytes: 100 * 1024 ** 3,
     tagline: "Para empresas e equipes" },
 ];
@@ -83,13 +150,77 @@ const CHAT_MODES = [
   { id: "pro", label: "Pro" }, { id: "ultra", label: "Ultra" },
   { id: "auto", label: "Auto" }, { id: "economy", label: "Economy" },
 ];
+/* Modelos do chat (seletor visível visitante/logado). O GPT-6.3 Astra é
+   a base ativa; Grok 4.7 e Claude Opus 5.6 só são oferecidos como
+   disponíveis quando a API (GET /models ou /capabilities) confirmar a
+   ativação — até lá aparecem no seletor como "ativação pendente",
+   desabilitados, sem promessa de disponibilidade ou de data. Os ids
+   abaixo são os canônicos do frontend; se a API listar o modelo com
+   outro id, o id da API é adotado no payload (ver applyModelCatalog). */
+const CHAT_MODELS = [
+  { id: "gpt-6.3", label: "GPT-6.3 Astra", provider: "Microsoft Azure",
+    base: true },
+  { id: "grok-4.7", label: "Grok 4.7",
+    provider: "xAI via Microsoft Azure" },
+  { id: "claude-opus-5.6", label: "Claude Opus 5.6",
+    provider: "Anthropic via Microsoft Azure" },
+];
+/* Provedor como a API nomeia -> texto para o usuário. */
+function providerLabel(value) {
+  const key = normalizeModelKey(value);
+  if (!key) return "";
+  if (key.includes("foundry") && key.includes("grok")) {
+    return "xAI via Microsoft Azure";
+  }
+  if (key.includes("foundry") && (key.includes("anthropic")
+      || key.includes("claude") || key.includes("opus"))) {
+    return "Anthropic via Microsoft Azure";
+  }
+  if (key.includes("azure")) return "Microsoft Azure";
+  if (key === "xai") return "xAI via Microsoft Azure";
+  if (key === "anthropic") return "Anthropic via Microsoft Azure";
+  return String(value);
+}
+function normalizeModelKey(value) {
+  return String(value ?? "").toLowerCase().normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+/* Casa qualquer grafia vinda da API/resposta (id, deployment, label)
+   com o catálogo: "grok-4-7", "xAI Grok 4.7", "claude-opus-5-6",
+   "gpt-6.3", "deployment gpt-6.3-astra" etc. */
+function chatModelByValue(value) {
+  const key = normalizeModelKey(value);
+  if (!key) return null;
+  if (key.includes("grok")) return CHAT_MODELS[1];
+  if (key.includes("claude") || key.includes("opus")) return CHAT_MODELS[2];
+  if (key.includes("gpt") || key.includes("astra") || key.includes("6-3")) {
+    return CHAT_MODELS[0];
+  }
+  return CHAT_MODELS.find((m) => normalizeModelKey(m.id) === key) || null;
+}
+function modelLabel(value) {
+  const known = chatModelByValue(value);
+  return known ? known.label : String(value || "");
+}
+function defaultModelAvailability() {
+  return Object.fromEntries(CHAT_MODELS.map((m) => [m.id, {
+    status: m.base ? "available" : "pending",
+    reason: m.base ? "" : "ativação pendente no servidor",
+    apiId: null, region: "", internalPrice: "",
+  }]));
+}
 const state = {
   user: null, workspace: null, provider: null,
   view: "home", conversationId: null, projectId: null, fileId: null,
   artifactId: null, projects: [], conversations: [], authMode: "login",
   chatMode: CHAT_MODES.some((m) => m.id === localStorage.getItem("pandora-chat-mode"))
     ? localStorage.getItem("pandora-chat-mode") : "balanced",
-  models: null, attachments: [], unsentAttachments: [],
+  chatModel: chatModelByValue(localStorage.getItem("pandora-chat-model"))?.id
+    || CHAT_MODELS[0].id,
+  modelAvailability: defaultModelAvailability(),
+  models: null, modelsChecked: false,
+  attachments: [], unsentAttachments: [],
   convQuery: "", convShowArchived: false,
   chatSending: false, chatAbort: null, msgText: new Map(),
 };
@@ -115,31 +246,287 @@ function bindModeSelect(id, onChange) {
     if (onChange) onChange(e.target.value);
   });
 }
-/* GET /models é defensivo: se o servidor ainda não expõe, mantém os 6 modos
-   do contrato v0.3 e não bloqueia o chat. */
-async function loadModels() {
-  if (state.models !== null) return state.models;
+/* ---------- Seletor de modelo do chat ---------- */
+function modelInfo(id) {
+  return CHAT_MODELS.find((m) => m.id === id) || CHAT_MODELS[0];
+}
+function modelAvailability(id) {
+  return state.modelAvailability[id]
+    || { status: "pending", reason: "ativação pendente no servidor" };
+}
+function modelIsAvailable(id) {
+  return modelAvailability(id).status === "available";
+}
+/* Modelo que realmente vai no payload: a escolha salva, se ativa; se a
+   escolha estiver pendente/indisponível, a base GPT-6.3 Astra (o hint
+   avisa — nunca fingimos que o modelo pendente respondeu). */
+function effectiveChatModel() {
+  return modelIsAvailable(state.chatModel)
+    ? modelInfo(state.chatModel) : CHAT_MODELS[0];
+}
+function effectiveModelPayload() {
+  const model = effectiveChatModel();
+  return modelAvailability(model.id).apiId || model.id;
+}
+function modelStatusText(id) {
+  const info = modelAvailability(id);
+  if (info.status === "available") return "ativo";
+  if (info.status === "unavailable") return "indisponível no momento";
+  return "ativação pendente";
+}
+function modelOptionLabel(model) {
+  const suffix = model.base && modelIsAvailable(model.id) ? " (base)"
+    : modelIsAvailable(model.id) ? ""
+    : ` — ${modelStatusText(model.id)}`;
+  return `${model.label}${suffix}`;
+}
+function modelOptionsHtml() {
+  return CHAT_MODELS.map((m) => {
+    const info = modelAvailability(m.id);
+    const title = `${m.label} · ${m.provider} · ${modelStatusText(m.id)}`
+      + (info.region ? ` · região ${info.region}` : "")
+      + (info.reason && !modelIsAvailable(m.id) ? ` · ${info.reason}` : "");
+    return `<option value="${m.id}" title="${esc(title)}"`
+      + `${m.id === state.chatModel ? " selected" : ""}`
+      + `${modelIsAvailable(m.id) ? "" : " disabled"}>`
+      + `${esc(modelOptionLabel(m))}</option>`;
+  }).join("");
+}
+function modelSelectHtml(id) {
+  return `<label class="muted small model-field">Modelo
+    <select id="${id}" class="model-select" aria-label="Modelo de IA do chat">
+      ${modelOptionsHtml()}
+    </select></label>`;
+}
+function modelHintHtml() {
+  const chosen = modelInfo(state.chatModel);
+  const info = modelAvailability(chosen.id);
+  const region = info.region ? ` · região ${esc(info.region)}` : "";
+  if (modelIsAvailable(chosen.id)) {
+    return `${esc(chosen.label)} · ${esc(chosen.provider)} · ativo${region}`
+      + " · mesma qualidade em todos os planos (limite é quantidade)";
+  }
+  return `${esc(chosen.label)} · ${esc(chosen.provider)} · `
+    + `${esc(modelStatusText(chosen.id))}`
+    + (info.reason ? ` (${esc(info.reason)})` : "")
+    + " — sua escolha fica salva e as respostas usam o GPT-6.3 Astra"
+    + " até a ativação ser concluída.";
+}
+function refreshModelSelectors() {
+  document.querySelectorAll("select.model-select").forEach((el) => {
+    el.innerHTML = modelOptionsHtml();
+    el.value = state.chatModel;
+  });
+  document.querySelectorAll("[data-model-hint]").forEach((el) => {
+    el.innerHTML = modelHintHtml();
+    el.classList.toggle("model-hint-pending",
+      !modelIsAvailable(state.chatModel));
+  });
+}
+function setChatModel(value) {
+  const model = chatModelByValue(value);
+  if (!model) return;
+  state.chatModel = model.id;
+  try { localStorage.setItem("pandora-chat-model", model.id); } catch {}
+  refreshModelSelectors();
+}
+function bindModelSelect(id, onChange) {
+  const el = $("#" + id);
+  if (!el) return;
+  el.innerHTML = modelOptionsHtml();
+  el.value = state.chatModel;
+  el.addEventListener("change", (e) => {
+    setChatModel(e.target.value);
+    if (onChange) onChange(e.target.value);
+  });
+}
+/* Preço interno (admin): só o que a API informar — nunca estimativa
+   inventada. Aceita objeto pricing ou campos de preço/custo numéricos. */
+function internalPriceText(item) {
+  if (!item || typeof item !== "object") return "";
+  const priceIn = firstNum(item, ["price_input_usd_per_m",
+    "input_price_usd_per_m", "price_input_per_1m"]);
+  const priceOut = firstNum(item, ["price_output_usd_per_m",
+    "output_price_usd_per_m", "price_output_per_1m"]);
+  if (priceIn !== null || priceOut !== null) {
+    return [priceIn !== null ? `entrada US$ ${priceIn}/1M tokens` : "",
+            priceOut !== null ? `saída US$ ${priceOut}/1M tokens` : ""]
+      .filter(Boolean).join(" · ");
+  }
+  const costUsd = firstNum(item, ["cost_usd", "estimated_cost_usd",
+    "total_cost_usd"]);
+  if (costUsd !== null) return `US$ ${costUsd.toFixed(4)}`;
+  const sources = [item.pricing, item.price, item.costs, item]
+    .filter((s) => s && typeof s === "object");
+  const parts = [];
+  for (const src of sources) {
+    for (const [key, value] of Object.entries(src)) {
+      if (!/price|cost|preco|custo/i.test(key)) continue;
+      if (/without|count|responses|tokens/i.test(key)) continue;
+      if (typeof value === "number" && Number.isFinite(value)) {
+        const currency = src.currency || item.currency || "";
+        parts.push(`${key}: ${currency ? currency + " " : ""}${value}`);
+      } else if (typeof value === "string" && value.trim()
+          && key !== "currency") {
+        parts.push(`${key}: ${value.trim()}`);
+      }
+    }
+    if (parts.length) break;
+  }
+  return parts.slice(0, 4).join(" · ");
+}
+function modelStatusFromItem(item, currentStatus) {
+  // Lista de ids sem estado (ex.: /guest/status) não prova ativação:
+  // mantém o estado conhecido (pendente continua pendente).
+  if (item?._bareString) return currentStatus || "pending";
+  for (const key of ["available", "enabled", "configured", "active",
+                     "ready", "deployed"]) {
+    if (typeof item?.[key] === "boolean") {
+      return item[key] ? "available" : "pending";
+    }
+  }
+  const raw = normalizeModelKey(item?.status || item?.state
+    || item?.availability || "");
+  if (["available", "active", "ready", "enabled", "online",
+       "configured", "deployed", "ativo", "disponivel"].includes(raw)) {
+    return "available";
+  }
+  if (["unavailable", "disabled", "offline", "error", "failed",
+       "indisponivel"].includes(raw)) return "unavailable";
+  if (raw) return "pending"; // pending/deploying/not-configured/…
+  const reason = String(item?.reason || item?.message || "");
+  if (/pendente|n[aã]o configurado|not configured|em\s+breve/i.test(reason)) {
+    return "pending";
+  }
+  return "available"; // listado pela API sem ressalva = oferecido
+}
+/* Extrai candidatos a modelo de formatos comuns de /models,
+   /capabilities e /guest/status, sem confundir com os modos do chat
+   (flash/balanced/…) nem com métricas de uso (by_model). */
+function modelCandidatesFrom(data) {
+  if (!data || typeof data !== "object") return [];
+  const out = [];
+  const push = (item, fallbackId, fromCapability = false) => {
+    const bareString = typeof item === "string";
+    if (bareString) item = { id: item, _bareString: true };
+    if (!item || typeof item !== "object") return;
+    const value = item.model || item.model_id || item.id || item.name
+      || item.label || item.deployment || fallbackId;
+    if (chatModelByValue(value)) {
+      out.push({ ...item, _value: value, _fromCapability: fromCapability });
+    }
+  };
+  for (const key of ["models", "chat_models", "available_models",
+                     "model_catalog", "deployments"]) {
+    const list = data[key];
+    if (Array.isArray(list)) list.forEach((item) => push(item));
+    else if (list && typeof list === "object") {
+      Object.entries(list).forEach(([k, v]) => push(v, k));
+    }
+  }
+  for (const key of ["ai", "chat", "provider_info"]) {
+    if (data[key] && typeof data[key] === "object") {
+      out.push(...modelCandidatesFrom(data[key]));
+    }
+  }
+  if (Array.isArray(data.providers)) {
+    for (const provider of data.providers) {
+      if (Array.isArray(provider?.models)) {
+        provider.models.forEach((item) => push(item));
+      } else push(provider);
+    }
+  }
+  if (Array.isArray(data.capabilities)) {
+    for (const cap of data.capabilities) {
+      const value = cap?.model || cap?.model_id || cap?.id || cap?.name;
+      if (/model|grok|claude|opus|gpt|astra/i.test(String(value || ""))) {
+        push(cap, value, true);
+      }
+    }
+  }
+  for (const [key, value] of Object.entries(data)) {
+    if (value && typeof value === "object" && !Array.isArray(value)
+        && chatModelByValue(key)) push(value, key);
+  }
+  return out;
+}
+function applyModelCatalog(data) {
+  if (!data || typeof data !== "object") return false;
+  let applied = false;
+  for (const item of modelCandidatesFrom(data)) {
+    const model = chatModelByValue(item._value);
+    if (!model) continue;
+    const current = modelAvailability(model.id);
+    // Capability só fornece estado; o id dela não é id de modelo.
+    const apiId = item._fromCapability
+      ? (item.model_id || (typeof item.model === "string" ? item.model : null))
+      : (item.id || item.model_id
+        || (typeof item.model === "string" ? item.model : null));
+    state.modelAvailability[model.id] = {
+      status: modelStatusFromItem(item, current.status),
+      reason: String(item.reason || item.status_reason || item.message
+        || current.reason || ""),
+      // Id da API vira o payload; deployment Azure sozinho não vira id.
+      apiId: apiId && normalizeModelKey(apiId) !== "chat"
+        ? String(apiId) : current.apiId,
+      region: String(item.region || item.location || item.azure_region
+        || item.deployment_region || current.region || ""),
+      internalPrice: internalPriceText(item) || current.internalPrice || "",
+    };
+    applied = true;
+  }
+  if (typeof data.configured === "boolean" && !applied) {
+    // /models atual: só a base Azure, sem lista multi-modelo ainda.
+    state.modelAvailability[CHAT_MODELS[0].id] = {
+      ...modelAvailability(CHAT_MODELS[0].id),
+      status: data.configured ? "available" : "unavailable",
+      reason: data.configured ? ""
+        : "provedor de IA não configurado neste servidor",
+    };
+    applied = true;
+  }
+  const defaultModel = data.default_model || data.defaultModel
+    || data.selected_model;
+  if (defaultModel && !localStorage.getItem("pandora-chat-model")) {
+    const model = chatModelByValue(defaultModel);
+    if (model && modelIsAvailable(model.id)) setChatModel(model.id);
+  }
+  if (applied) refreshModelSelectors();
+  return applied;
+}
+/* GET /models é defensivo: se o servidor ainda não expõe multi-modelo,
+   a base segue ativa e os demais ficam "ativação pendente" no seletor,
+   sem bloquear o chat. /capabilities é a segunda fonte de estado. */
+async function loadModels(force = false) {
+  if (state.modelsChecked && !force) return state.models;
+  state.modelsChecked = true;
   try {
     const data = await api(`${API}/models`);
-    // Formato real: {deployment, default_mode, modes:[{id,name,description}]}
-    const list = listFrom(data, ["modes", "models", "items"]);
+    const list = listFrom(data, ["modes", "items"]);
     state.models = {
-      deployment: data?.deployment || data?.model || null,
+      deployment: data?.deployment || null,
       modes: list.map((m) => typeof m === "string"
         ? { id: m, label: m }
-        : { id: m.id || m.name || m.mode, label: m.label || m.name || m.id || m.mode,
+        : { id: m.id || m.name || m.mode,
+            label: m.label || m.name || m.id || m.mode,
             description: m.description || "" })
-        .filter((m) => m.id),
+        .filter((m) => m.id && CHAT_MODES.some((mode) => mode.id === m.id)),
     };
+    applyModelCatalog(data);
     if (!localStorage.getItem("pandora-chat-mode") && data?.default_mode) {
       setChatMode(data.default_mode);
     }
   } catch { state.models = { deployment: null, modes: [] }; }
+  const pending = CHAT_MODELS.some((m) => !m.base && !modelIsAvailable(m.id));
+  if (pending && state.user) {
+    try { applyModelCatalog(await api(`${API}/capabilities`)); }
+    catch { /* estado honesto já está no seletor */ }
+  }
+  refreshModelSelectors();
   return state.models;
 }
 function modelsHintHtml() {
-  if (!state.models?.deployment) return "";
-  return `<span class="muted small">Modelo: ${esc(state.models.deployment)}</span>`;
+  return modelHintHtml();
 }
 /* Extrai lista de respostas em formatos comuns: [...], {items:[...]}, {artifacts:[...]} */
 function listFrom(data, keys) {
@@ -201,8 +588,15 @@ async function api(path, options = {}) {
   let data = null;
   try { data = await resp.json(); } catch { /* sem corpo JSON */ }
   if (!resp.ok) {
-    const message = data?.error?.message ||
-      (typeof data?.detail === "string" ? data.detail : null) || `Erro HTTP ${resp.status}`;
+    // 422 do FastAPI traz detail como lista: mostrar o motivo real em
+    // vez de "Erro HTTP 422" genérico (vídeo/imagem "não gerava" sem
+    // explicação quando o payload passava do limite).
+    const detailMsg = typeof data?.detail === "string" ? data.detail
+      : Array.isArray(data?.detail)
+        ? data.detail.map((d) => d?.msg).filter(Boolean).join("; ")
+        : null;
+    const message = data?.error?.message || detailMsg ||
+      `Erro HTTP ${resp.status}`;
     const err = new Error(message);
     err.status = resp.status;
     err.code = data?.error?.error_code || null;
@@ -285,7 +679,7 @@ $("#login-form").addEventListener("submit", async (ev) => {
         mfa_code: $("#login-mfa-code")?.value.trim() || null }),
     });
     okEl.textContent = "Entrando…"; okEl.hidden = false;
-    history.replaceState(null, "", "/");
+    history.replaceState(null, "", localizedPath("/"));
     if (!(await boot())) {
       errEl.textContent = "Login aceito, mas a sessão não foi mantida neste navegador. Tente entrar de novo; se continuar, peça um link em Esqueci minha senha.";
       errEl.hidden = false; okEl.hidden = true;
@@ -326,7 +720,7 @@ $("#register-form").addEventListener("submit", async (ev) => {
       body: JSON.stringify({ name: $("#register-name").value.trim(), email: $("#register-email").value.trim(), password, accept_terms: true, marketing_opt_in: !!$("#register-marketing-optin")?.checked, marketing_interest: $("#register-marketing-interest")?.value || "geral" }),
     });
     okEl.textContent = "Conta criada. Entrando…"; okEl.hidden = false;
-    history.replaceState(null, "", "/");
+    history.replaceState(null, "", localizedPath("/"));
     if (!(await boot())) {
       errEl.textContent = "Sua conta foi criada, mas a sessão não foi mantida neste navegador. Entre pela tela de login com o e-mail e a senha que você acabou de cadastrar.";
       errEl.hidden = false; okEl.hidden = true;
@@ -345,7 +739,7 @@ $("#register-form").addEventListener("submit", async (ev) => {
 $("#user-chip")?.addEventListener("click", () => navigate("profile"));
 $("#btn-logout").addEventListener("click", async () => {
   await api("/api/v1/auth/logout", { method: "POST" }).catch(() => {});
-  location.href = "/";
+  location.href = localizedPath("/");
 });
 
 /* ---------- Navegação ---------- */
@@ -356,6 +750,7 @@ function showSkeleton() {
 }
 function navigate(view, params = {}) {
   if (view !== "admin" && typeof stopAdminRefresh === "function") stopAdminRefresh();
+  visitBeacon(VISIT_VIEW_PATHS[view] || `/app/${view}`);
   state.view = view;
   Object.assign(state, params);
   $("#content").classList.toggle("content-chat", view === "chat");
@@ -366,6 +761,7 @@ function navigate(view, params = {}) {
   document.querySelectorAll(".bottom-nav button[data-view]").forEach((b) =>
     b.classList.toggle("active", b.dataset.view === view));
   $("#sidebar").classList.remove("open");
+  syncSidebarToggle();
   const renderers = {
     home: renderHome, code: renderCode,
     openhands: () => window.renderOpenHands(),
@@ -386,10 +782,43 @@ function navigate(view, params = {}) {
 }
 document.querySelectorAll("[data-view]").forEach((b) =>
   b.addEventListener("click", () => navigate(b.dataset.view)));
-$("#sidebar-toggle").addEventListener("click", () =>
-  $("#sidebar").classList.toggle("collapsed"));
-$("#mobile-menu").addEventListener("click", () =>
-  $("#sidebar").classList.toggle("open"));
+/* Sidebar: toggle sempre visível (aba na borda), estado persistido no
+   desktop e gaveta abre/fecha no mobile. Antes, recolhida, a setinha
+   escapava da largura de 68px e era cortada — não dava para reabrir. */
+const SIDEBAR_KEY = "pandora-sidebar-collapsed";
+function syncSidebarToggle() {
+  const sb = $("#sidebar"), btn = $("#sidebar-toggle");
+  if (!sb || !btn) return;
+  const mobile = window.matchMedia("(max-width:820px)").matches;
+  const expanded = mobile ? sb.classList.contains("open")
+                          : !sb.classList.contains("collapsed");
+  btn.setAttribute("aria-expanded", String(expanded));
+  const label = mobile ? (expanded ? "Fechar menu" : "Abrir menu")
+                       : (expanded ? "Recolher menu" : "Expandir menu");
+  btn.setAttribute("aria-label", label);
+  btn.title = label;
+  $("#mobile-menu")?.setAttribute("aria-expanded",
+    String(sb.classList.contains("open")));
+}
+if (localStorage.getItem(SIDEBAR_KEY) === "1")
+  $("#sidebar").classList.add("collapsed");
+syncSidebarToggle();
+$("#sidebar-toggle").addEventListener("click", () => {
+  const sb = $("#sidebar");
+  if (window.matchMedia("(max-width:820px)").matches) {
+    sb.classList.toggle("open");
+  } else {
+    sb.classList.toggle("collapsed");
+    localStorage.setItem(SIDEBAR_KEY,
+      sb.classList.contains("collapsed") ? "1" : "0");
+  }
+  syncSidebarToggle();
+});
+$("#mobile-menu").addEventListener("click", () => {
+  $("#sidebar").classList.toggle("open");
+  syncSidebarToggle();
+});
+window.addEventListener("resize", syncSidebarToggle);
 $("#btn-new-chat").addEventListener("click", () => newConversation());
 $("#bottom-create").addEventListener("click", () => navigate("home"));
 /* Jogo 3D visível na sidebar e na bottom-nav: inicia o serviço game3d. */
@@ -402,7 +831,8 @@ $("#bottom-create").addEventListener("click", () => navigate("home"));
 async function newConversation(firstMessage) {
   const { conversation } = await api("/api/v1/conversations", {
     method: "POST",
-    body: JSON.stringify({ title: "Nova conversa", mode: state.chatMode }),
+    body: JSON.stringify({ title: "Nova conversa", mode: state.chatMode,
+      model: effectiveModelPayload() }),
   });
   // Aguarda a tela do chat montar de verdade (renderChat busca a conversa
   // na API e leva >60ms): enviar antes fazia sendChatMessage cair no
@@ -460,6 +890,14 @@ function fmtBRL(cents) {
   return (cents / 100).toLocaleString("pt-BR",
     { style: "currency", currency: "BRL" });
 }
+/* Preço do plano no idioma da UI: EN = USD (Stripe), PT = BRL. */
+function fmtPlanPrice(plan) {
+  if (uiLang() === "en") {
+    return ((plan.price_usd_cents || 0) / 100).toLocaleString("en-US",
+      { style: "currency", currency: "USD" });
+  }
+  return fmtBRL(plan.price_brl_cents || 0);
+}
 async function startCheckout(planId, provider) {
   const result = await api(`${CHECKOUT_CONFIG.endpoint}/${provider}`, {
     method: "POST",
@@ -470,16 +908,21 @@ async function startCheckout(planId, provider) {
   throw new Error("Checkout criado sem URL de redirecionamento.");
 }
 function openCheckoutModal(plan) {
+  if (!state.user) { location.href = localizedPath("/cadastro"); return; }
+  const en = uiLang() === "en";
+  const providers = en
+    ? CHECKOUT_CONFIG.providers.filter((p) => p.id === "stripe")
+    : CHECKOUT_CONFIG.providers;
   const backdrop = document.createElement("div");
   backdrop.className = "modal-backdrop";
   backdrop.innerHTML = `
     <div class="modal checkout-modal" role="dialog" aria-label="Assinar ${esc(plan.name)}">
       <h3>Assinar ${esc(plan.name)}</h3>
-      <p class="checkout-price">${fmtBRL(plan.price_brl_cents)}<span>/mês</span></p>
+      <p class="checkout-price">${fmtPlanPrice(plan)}<span>/mês</span></p>
       <p class="muted small">Escolha como pagar. Você será levado ao pagamento
         seguro do provedor; nenhuma cobrança acontece nesta tela.</p>
       <div class="checkout-options">
-        ${CHECKOUT_CONFIG.providers.map((p) => `
+        ${providers.map((p) => `
           <button class="checkout-option" type="button" data-provider="${p.id}">
             <strong>${esc(p.label)}</strong><span class="muted small">${esc(p.hint)}</span>
           </button>`).join("")}
@@ -680,13 +1123,23 @@ async function renderHome() {
       <div class="composer">
         <textarea id="home-composer" placeholder="Descreva o que você quer criar..." rows="2"></textarea>
         <div class="composer-bar">
-          <span class="muted small">${state.provider?.deployment
-            ? "Modelo: " + esc(state.provider.deployment) : "Nenhum modelo configurado"}</span>
+          ${modelSelectHtml("home-model")}
           ${modeSelectHtml("home-mode")}
           <span class="spacer"></span>
           <button id="home-send" class="btn btn-primary" type="button">Enviar</button>
+          <span class="muted small model-hint" data-model-hint>${modelHintHtml()}</span>
         </div>
       </div>
+      ${state.user?.plan_id === "free" ? `<div class="banner">
+        <strong>Você está na amostra do potencial (Free).</strong>
+        Qualidade real dos modelos ativos do seletor (GPT-6.3 Astra é a
+        base; Grok 4.7 e Claude Opus 5.6 quando a ativação for concluída)
+        e da máquina, sem versão fraca — o
+        limite é de quantidade: 5 mensagens de IA/dia (2 em modos
+        avançados Pro/Ultra/Auto), 1 projeto, 20 MB, 5 imagens/dia,
+        1 vídeo/dia, 3 vozes/dia, 2 transcrições/dia e 1 música/dia.
+        Para produzir em volume, <a href="/planos">assine um plano</a>.
+        </div>` : ""}
       <div class="shortcuts">
         <button class="shortcut" id="sc-chat" type="button">Nova conversa</button>
         <button class="shortcut" id="sc-project" type="button">Criar projeto</button>
@@ -700,8 +1153,9 @@ async function renderHome() {
           <li>Veja o resultado no preview e baixe o ZIP/arquivo.</li>
           <li>Explore os Estúdios (imagem, vídeo, voz, 3D, Flow) e o
             atalho Ctrl+K.</li>
-          <li>Confira seu plano e cotas em Planos; o Free é de teste e
-            o plano pago só libera após o pagamento confirmado.</li>
+          <li>Confira seu plano e cotas em Planos; o Free é a amostra do
+            potencial (qualidade real, limites de quantidade) e o plano
+            pago só libera após o pagamento confirmado.</li>
         </ol>
         <button class="btn" id="onboarding-done" type="button">Entendi, ocultar</button>
       </section>`}
@@ -746,10 +1200,11 @@ async function renderHome() {
             <span>Mundo 3D jogável no navegador, com teclado, mouse ou toque.
               Veja o preview e baixe o ZIP.</span></span>
           </button>
-          <button class="service-card" type="button" data-service="automation">
+          <button class="service-card" type="button" data-studio="studio-automation">
             <span class="service-icon" aria-hidden="true">↻</span>
             <span class="service-text"><strong>Automação</strong>
-            <span>Automatize tarefas repetitivas do dia a dia.</span></span>
+            <span>Relatório automático de um documento, manual ou
+              agendado (diário/semanal), com histórico.</span></span>
           </button>
           <button class="service-card" type="button" data-studio="studio-image">
             <span class="service-icon" aria-hidden="true">▣</span>
@@ -834,6 +1289,7 @@ async function renderHome() {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
   });
   bindModeSelect("home-mode");
+  bindModelSelect("home-model");
   loadModels();
   $("#onboarding-done")?.addEventListener("click", () => {
     localStorage.setItem("pandora_onboarding_done", "1");
@@ -1024,6 +1480,7 @@ function paintConversationList() {
           <strong>${esc(c.title)}</strong>
           ${convArchived(c) ? `<span class="badge archived">arquivada</span>` : ""}
           ${c.mode ? `<span class="badge mode">${esc(modeLabel(c.mode))}</span>` : ""}
+          ${(c.model || c.model_id) ? `<span class="badge model">${esc(modelLabel(c.model || c.model_id))}</span>` : ""}
           <div class="muted small">${c.message_count ?? "—"} mensagem(ns) · ${fmtDate(c.updated_at)}</div>
         </button>
         <span class="row-actions">
@@ -1066,6 +1523,12 @@ async function renderChat() {
   const conversation = itemFrom(data, "conversation") || {};
   const messages = listFrom(data, ["messages", "items"]);
   if (conversation.mode) setChatMode(conversation.mode);
+  // Conversa com modelo registrado: o seletor acompanha (a escolha
+  // continua persistida; se ele estiver pendente, o hint avisa e o
+  // payload cai para a base até a ativação).
+  const convModel = conversation.model || conversation.model_id
+    || conversation.deployment;
+  if (convModel && chatModelByValue(convModel)) setChatModel(convModel);
   state.attachments = [];
   state.unsentAttachments = [];
   const aiOff = state.provider && state.provider.status !== "configured";
@@ -1078,7 +1541,7 @@ async function renderChat() {
         <span id="chat-mode-badge">${conversation.mode
           ? `<span class="badge mode">modo ${esc(modeLabel(conversation.mode))}</span>` : ""}</span>
         <span id="chat-model-badge">${modelName
-          ? `<span class="badge">modelo ${esc(modelName)}</span>` : ""}</span>
+          ? `<span class="badge model">modelo ${esc(modelLabel(modelName))}</span>` : ""}</span>
         <span class="spacer"></span>
         <button class="btn btn-sm" id="rename-chat" type="button">Renomear</button>
       </div>
@@ -1095,15 +1558,17 @@ async function renderChat() {
         <textarea id="chat-input" placeholder="Escreva sua mensagem..." rows="2"
           maxlength="32000" aria-label="Sua mensagem"></textarea>
         <div class="composer-bar">
-          <label class="btn btn-sm" style="cursor:pointer"
+          <label class="btn btn-sm" id="attach-label" tabindex="0" role="button"
+            aria-label="Anexar arquivo à conversa" style="cursor:pointer"
             title="Texto (txt, md, json, csv, log) entra no contexto; imagem, áudio e PDF ficam guardados na conversa. Também dá para arrastar o arquivo para cá ou colar (Ctrl+V).">📎 Anexar
             <input id="attach-input" type="file" multiple hidden
               accept=".txt,.md,.json,.csv,.log,.png,.jpg,.jpeg,.gif,.webp,.mp3,.wav,.ogg,.m4a,.pdf">
           </label>
           <button id="chat-dictate" class="btn btn-sm" type="button"
             aria-pressed="false" title="Ditar por voz (reconhecimento do navegador)">🎙 Ditar</button>
+          ${modelSelectHtml("chat-model")}
           ${modeSelectHtml("chat-mode")}
-          <span id="models-hint">${modelsHintHtml()}</span>
+          <span class="muted small model-hint" data-model-hint>${modelHintHtml()}</span>
           <span class="chat-usage" id="chat-usage" title="Mensagens de IA usadas hoje / cota do seu plano"></span>
           <span class="chat-char-count" id="chat-char-count" aria-hidden="true"></span>
           <span class="muted small hide-mobile">Enter envia · Shift+Enter quebra linha</span>
@@ -1124,10 +1589,16 @@ async function renderChat() {
       method: "PATCH", body: JSON.stringify({ mode }),
     }).then(() => paintChatBadges(mode, null)).catch(() => {});
   });
-  loadModels().then(() => {
-    const hint = $("#models-hint");
-    if (hint) hint.innerHTML = modelsHintHtml();
+  bindModelSelect("chat-model", () => {
+    // Persiste o modelo na conversa; se o servidor ainda não aceita,
+    // a escolha local vale e vai no payload de cada mensagem.
+    paintChatBadges(null, effectiveChatModel().id);
+    api(`${API}/conversations/${state.conversationId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ model: effectiveModelPayload() }),
+    }).catch(() => {});
   });
+  loadModels();
   const submit = () => {
     const text = $("#chat-input").value.trim();
     if (!text) return;
@@ -1217,9 +1688,16 @@ function bindDictation() {
       input.dispatchEvent(new Event("input"));
     };
     recognition.onerror = (e) => {
-      toast(e.error === "not-allowed"
-        ? "Microfone bloqueado: permita o acesso ao microfone para ditar."
-        : "Ditado interrompido (" + e.error + "). Tente de novo.");
+      if (e.error === "aborted") return; /* parada do próprio usuário */
+      toast(e.error === "not-allowed" || e.error === "service-not-allowed"
+        ? "Microfone bloqueado: permita o acesso ao microfone para ditar, ou use o Modo de voz."
+        : e.error === "no-speech"
+          ? "Não ouvi nada. Toque em Ditar e fale perto do microfone."
+          : e.error === "audio-capture"
+            ? "Nenhum microfone encontrado neste aparelho."
+            : e.error === "network"
+              ? "Ditado do navegador sem rede/serviço. Use o Modo de voz (transcrição no servidor)."
+              : "Ditado interrompido (" + e.error + "). Tente de novo ou use o Modo de voz.");
     };
     recognition.onend = () => {
       recognition = null;
@@ -1238,6 +1716,22 @@ function bindDictation() {
     }
   });
 }
+
+/* Label com input[type=file] oculto não recebe foco: Enter/Espaço no
+   label focável abre o seletor, igual a um botão. */
+function bindFileLabel(label) {
+  if (!label || label.dataset.fileLabelBound) return;
+  label.dataset.fileLabelBound = "1";
+  label.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    e.preventDefault();
+    label.querySelector('input[type="file"]')?.click();
+  });
+}
+document.addEventListener("focusin", (e) => {
+  const label = e.target.closest?.("label[tabindex]");
+  if (label?.querySelector('input[type="file"]')) bindFileLabel(label);
+});
 
 /* ---------- Anexos da conversa ---------- */
 function attachmentName(a) {
@@ -1437,7 +1931,12 @@ function msgHtml(m, opts = {}) {
   const meta = [];
   if (m.mode) meta.push("modo " + modeLabel(m.mode));
   const model = m.model || m.model_id || m.deployment;
-  if (model) meta.push("modelo " + model);
+  if (model) {
+    meta.push("modelo " + modelLabel(model));
+    const provider = providerLabel(m.provider || m.model_provider)
+      || chatModelByValue(model)?.provider;
+    if (provider) meta.push(provider);
+  }
   const tokens = firstNum(m, ["total_tokens", "tokens_total"]) ??
     (m.usage ? firstNum(m.usage, ["total_tokens", "tokens_total"]) : null);
   if (tokens !== null) meta.push(fmtNum(tokens) + " tokens");
@@ -1477,7 +1976,11 @@ function paintChatBadges(mode, model) {
   }
   if (model) {
     const el = $("#chat-model-badge");
-    if (el) el.innerHTML = `<span class="badge">modelo ${esc(model)}</span>`;
+    if (el) {
+      el.innerHTML = `<span class="badge model">modelo ${esc(modelLabel(model))}</span>`;
+    }
+    // O badge/meta mostram quem respondeu de verdade (inclusive
+    // fallback); a escolha salva no seletor não é apagada por isso.
   }
 }
 
@@ -1559,7 +2062,20 @@ async function streamAssistant(url, body, opts = {}) {
           paintChatBadges(data.mode, model);
           const parts = [];
           if (data.mode) parts.push("modo " + modeLabel(data.mode));
-          if (model) parts.push("modelo " + model);
+          if (model) {
+            parts.push("modelo " + modelLabel(model));
+            const provider = providerLabel(data.provider
+                || data.model_provider)
+              || chatModelByValue(model)?.provider;
+            if (provider) parts.push(provider);
+            if (data.requested_model
+                && chatModelByValue(data.requested_model)
+                && chatModelByValue(data.requested_model).id
+                  !== chatModelByValue(model)?.id) {
+              parts.push("pedido " + modelLabel(data.requested_model)
+                + " (fallback)");
+            }
+          }
           const tokens = firstNum(data, ["total_tokens", "tokens_total"]) ??
             (data.usage ? firstNum(data.usage, ["total_tokens", "tokens_total"]) : null);
           if (tokens !== null) parts.push(fmtNum(tokens) + " tokens");
@@ -1660,6 +2176,7 @@ async function sendChatMessage(text) {
   box.querySelector(".empty")?.remove();
   box.insertAdjacentHTML("beforeend", msgHtml({
     role: "user", content: text, mode: state.chatMode,
+    model: effectiveChatModel().id,
     attachments: sentAttachments,
   }));
   const userBubble = box.lastElementChild;
@@ -1668,7 +2185,7 @@ async function sendChatMessage(text) {
   // Os anexos já estão ligados à conversa pelo POST de anexos.
   await streamAssistant(
     `${API}/chat/conversations/${state.conversationId}/stream`,
-    { content: text, mode: state.chatMode },
+    { content: text, mode: state.chatMode, model: effectiveModelPayload() },
     { userBubble });
 }
 
@@ -1727,7 +2244,7 @@ async function listenToMessage(btn, text) {
     const resp = await fetch(`${API}/media/tts`, {
       method: "POST", credentials: "same-origin",
       headers: { "Content-Type": "application/json", "X-Requested-With": "PandoraAstra" },
-      body: JSON.stringify({ text: clean.slice(0, 2000), lang: "pt-BR" }),
+      body: JSON.stringify({ text: clean.slice(0, 2000), lang: "pt-BR", direct: false }),
     });
     if (!resp.ok) {
       const data = await resp.json().catch(() => null);
@@ -1799,7 +2316,7 @@ async function regenerateMessage(bubble) {
   bubble.remove();
   const ok = await streamAssistant(
     `${API}/chat/conversations/${state.conversationId}/messages/${messageId}/regenerate/stream`,
-    { mode: state.chatMode },
+    { mode: state.chatMode, model: effectiveModelPayload() },
     { onHttpError: () => refreshChatMessages() });
   if (!ok) refreshChatMessages();
 }
@@ -1849,7 +2366,7 @@ function editMessage(bubble) {
     state.msgText.set(bubble.dataset.msgKey, text);
     const ok = await streamAssistant(
       `${API}/chat/conversations/${state.conversationId}/messages/${messageId}/edit/stream`,
-      { content: text, mode: state.chatMode },
+      { content: text, mode: state.chatMode, model: effectiveModelPayload() },
       { onHttpError: () => refreshChatMessages() });
     if (!ok) refreshChatMessages();
     else refreshChatMessages(); // marca "editada" e ids reais
@@ -2170,7 +2687,9 @@ async function renderProject() {
           </div>`).join("")
           : `<div class="muted small" style="padding:8px 10px">Nenhum arquivo ainda.</div>`}
         <button class="btn" id="new-file" type="button" style="margin-top:8px">+ Novo arquivo</button>
-        <label class="btn" style="text-align:center;cursor:pointer">Enviar arquivo
+        <label class="btn" id="upload-label" tabindex="0" role="button"
+          aria-label="Enviar arquivo para o projeto"
+          style="text-align:center;cursor:pointer">Enviar arquivo
           <input id="upload-input" type="file" hidden>
         </label>
       </div>
@@ -2278,12 +2797,15 @@ async function renderEditor(projectId, fileId) {
       </div>
       <div class="editor-preview" id="editor-preview" hidden>
         <div class="editor-preview-head"><strong>Preview</strong>
-          <span class="muted small">Visualização isolada do HTML atual (inclui alterações não salvas)</span>
+          <span class="muted small" id="preview-note">Jogo/site rodando isolado, com CSS e JS do projeto</span>
           <span class="spacer" style="flex:1"></span>
           <button class="btn btn-sm" id="preview-refresh" type="button">Atualizar</button>
+          <a class="btn btn-sm" id="preview-open" href="#" target="_blank" rel="noopener">Abrir em nova aba</a>
+          <button class="btn btn-sm" id="preview-full" type="button">Tela cheia</button>
           <button class="btn btn-sm" id="preview-close" type="button">Fechar</button></div>
-        <iframe id="preview-frame" title="Preview do projeto"
-          sandbox="allow-scripts allow-forms allow-modals"></iframe>
+        <iframe id="preview-frame" title="Preview do projeto" allowfullscreen
+          allow="fullscreen; gamepad; pointer-lock; autoplay"
+          sandbox="allow-scripts allow-forms allow-modals allow-pointer-lock allow-downloads"></iframe>
       </div>
       <div id="file-history" style="padding:0 14px 14px"></div>`;
     const textarea = $("#editor-text");
@@ -2314,14 +2836,34 @@ async function renderEditor(projectId, fileId) {
     });
     const previewBox = $("#editor-preview");
     if (previewBox) {
+      /* Preview NUNCA via srcdoc: no srcdoc os relativos (styles.css,
+         game3d.js, assets/capa.png) resolviam para a raiz da plataforma
+         (CSS errado, JS/capa 404) e a CSP da página bloqueava script
+         inline/importmap — jogo sem estilo e sem abrir (Voo Turbo).
+         A rota /preview/ serve o projeto isolado e redireciona para a
+         URL com token que os sub-recursos herdam. */
+      const previewUrl = () =>
+        `/api/v1/projects/${projectId}/preview/` +
+        file.path.split("/").map(encodeURIComponent).join("/");
       const showPreview = () => {
         previewBox.hidden = false;
-        $("#preview-frame").srcdoc = textarea.value;
+        const dirty = textarea.value !== (file.content || "");
+        $("#preview-note").textContent = dirty
+          ? "Há alterações não salvas: o preview mostra a versão salva. Salve e clique em Atualizar."
+          : "Jogo/site rodando isolado, com CSS e JS do projeto";
+        const url = previewUrl() + "?t=" + Date.now();
+        $("#preview-open").href = previewUrl();
+        $("#preview-frame").src = url;
         previewBox.scrollIntoView({ behavior: "smooth", block: "nearest" });
       };
       $("#preview-file")?.addEventListener("click", showPreview);
       $("#preview-refresh").addEventListener("click", showPreview);
-      $("#preview-close").addEventListener("click", () => { previewBox.hidden = true; });
+      $("#preview-full").addEventListener("click", () =>
+        $("#preview-frame").requestFullscreen?.().catch(() => {}));
+      $("#preview-close").addEventListener("click", () => {
+        previewBox.hidden = true;
+        $("#preview-frame").removeAttribute("src");
+      });
     }
     $("#save-file").addEventListener("click", async () => {
       try {
@@ -2329,6 +2871,7 @@ async function renderEditor(projectId, fileId) {
           method: "PUT",
           body: JSON.stringify({ path: file.path, content: textarea.value }),
         });
+        file.content = textarea.value;
         $("#editor-status").textContent = "Salvo agora";
         toast("Arquivo salvo.");
         loadFileHistory(projectId, fileId);
@@ -2550,6 +3093,13 @@ function usageTokens(u) {
   return { input, output, total,
     today: firstNum(u.tokens || {}, ["total_tokens_today"]) };
 }
+function ledgerModel(entry) {
+  let meta = entry.metadata;
+  if (typeof meta === "string") { try { meta = JSON.parse(meta); } catch { return null; } }
+  if (!meta || typeof meta !== "object") return null;
+  const model = meta.model || meta.model_id || meta.usage?.model;
+  return model ? modelLabel(model) : null;
+}
 function ledgerTokens(entry) {
   let meta = entry.metadata;
   if (typeof meta === "string") { try { meta = JSON.parse(meta); } catch { return null; } }
@@ -2594,13 +3144,15 @@ async function renderUsage() {
           : tokens.today !== null
             ? `<div class="muted small">Hoje: ${fmtNum(tokens.today)} tokens</div>` : ""}</div>
     </div>
-    <p class="muted small">${esc(u.tokens?.cost_note || "Custo monetário: não estimado — o preço oficial do GPT-6.3 Astra ainda não foi publicado; tokens são reais e qualquer conversão para dinheiro seria apenas estimativa sem base oficial.")}</p>
+    <p class="muted small">${esc(u.tokens?.cost_note || "Custo monetário: não estimado sem preço interno informado pela API para cada modelo; tokens são reais e qualquer conversão para dinheiro sem essa base seria apenas estimativa.")}</p>
     <h2 class="section-title">Histórico de uso (ledger)</h2>
     ${u.ledger.length ? `<div class="list">${u.ledger.map((l) => `
       <div class="row-item"><span class="grow"><strong>${esc(l.kind)}</strong>
         <span class="muted small"> · quantidade ${l.quantity}</span>
         ${ledgerTokens(l) !== null
-          ? `<span class="muted small"> · ${fmtNum(ledgerTokens(l))} tokens</span>` : ""}</span>
+          ? `<span class="muted small"> · ${fmtNum(ledgerTokens(l))} tokens</span>` : ""}
+        ${ledgerModel(l)
+          ? `<span class="muted small"> · modelo ${esc(ledgerModel(l))}</span>` : ""}</span>
         <span class="muted small">${fmtDate(l.created_at)}</span></div>`).join("")}</div>`
       : `<div class="empty">Nenhum consumo registrado ainda.</div>`}`;
 }
@@ -2609,29 +3161,66 @@ async function renderUsage() {
 async function renderPlans() {
   let apiPlans = [], billing = {};
   try {
-    const data = await api("/api/v1/plans");
+    const data = await api(`/api/v1/plans?lang=${uiLang()}`);
     apiPlans = data.plans || []; billing = data.billing || {};
+    applyModelCatalog(data);
   } catch { /* catálogo aprovado sustenta a página mesmo sem a API */ }
+  await loadModels();
+  const modelsLine = CHAT_MODELS.map((m) => modelIsAvailable(m.id)
+    ? `${m.label} (ativo)` : `${m.label} (${modelStatusText(m.id)})`)
+    .join(" · ");
   const currentId = state.user?.plan_id;
   const plans = PLAN_CATALOG.map((cat) => {
     const fromApi = apiPlans.find((p) => p.id === cat.id) || {};
     return { ...cat, ...fromApi,
       name: cat.name,
       price_brl_cents: fromApi.price_brl_cents || cat.price_brl_cents,
+      price_usd_cents: fromApi.price_usd_cents ?? cat.price_usd_cents,
       is_current: fromApi.is_current ?? (cat.id === currentId) };
   });
   const quotaRows = [
     ["Mensagens de IA por dia", (p) => fmtNum(p.daily_ai_messages)],
     ["Projetos", (p) => "Até " + fmtNum(p.max_projects)],
     ["Armazenamento", (p) => fmtBytes(p.storage_bytes)],
+    ["Qualidade (modelos ativos + máquina)", () => "A mesma em todos"],
+    ["Modelos no chat (estado real no seletor)", () => modelsLine],
+    ["Modos avançados Pro/Ultra/Auto por dia",
+      (p) => fmtNum(p.sample_policy?.advanced_mode_daily_limit)],
+    ["Imagens por dia",
+      (p) => fmtNum(p.sample_policy?.media_daily_limits?.image_generation)],
+    ["Vídeos por dia",
+      (p) => fmtNum(p.sample_policy?.media_daily_limits?.media_video)],
+    ["Vozes / transcrições / músicas por dia", (p) => {
+      const m = p.sample_policy?.media_daily_limits || {};
+      return `${fmtNum(m.media_tts)} / ${fmtNum(m.media_transcribe)} / ${fmtNum(m.music_generate)}`;
+    }],
     ["Programação, sites, documentos, jogos 2D e 3D e automações", () => "✓"],
     ["Editor com preview e download em ZIP", () => "✓"],
   ];
+  const en = uiLang() === "en";
   $("#content").innerHTML = `
+    ${state.user ? "" : `<p class="row-actions plans-public-nav">
+      <a class="btn btn-ghost" href="${localizedPath("/")}">${en ? "← Back" : "← Voltar"}</a>
+      <span class="spacer"></span>
+      <a class="btn" href="${localizedPath("/entrar")}">${en ? "Sign in" : "Entrar"}</a>
+      <a class="btn btn-primary" href="${localizedPath("/cadastro")}">${en ? "Create free account" : "Criar conta grátis"}</a>
+    </p>`}
     <div class="plans-hero">
       <h2>Planos</h2>
-      <p class="muted">Escolha a potência da sua Pandora Astra. Preços em reais,
-        por mês, sem fidelidade. Pague com Pix, boleto ou cartão.</p>
+      <p class="muted">${en
+        ? "Choose your Pandora Astra power. Prices in US dollars, per month, no lock-in. Pay securely by card with Stripe.<br>"
+        : `Escolha a potência da sua Pandora Astra. Preços em reais,
+        por mês, sem fidelidade. Pague com Pix, boleto ou cartão.<br>`}
+        <strong>Qualidade igual em todos os planos</strong> — mesmos
+        modelos ativos do seletor, mesma máquina, mesmos motores.
+        GPT-6.3 Astra é a base; Grok 4.7 e Claude Opus 5.6 entram quando
+        a ativação for concluída (estado real no seletor do chat, sem
+        promessa de data). O Free é a amostra do potencial:
+        você prova a qualidade real com limites justos de quantidade;
+        os planos pagos liberam volume.</p>
+      <p class="muted small">Modelos agora: ${esc(modelsLine)}.
+        Visitante e Free provam a mesma qualidade dos modelos ativos;
+        o que muda entre planos é a quantidade.</p>
     </div>
     <div class="plans-grid">
       ${plans.map((p) => `
@@ -2640,12 +3229,15 @@ async function renderPlans() {
         ${p.featured ? `<span class="plan-flag">Mais popular</span>` : ""}
         <h3>${esc(p.name)} ${p.is_current ? '<span class="badge completed">seu plano</span>' : ""}</h3>
         <p class="muted small plan-tagline">${esc(p.tagline || "")}</p>
-        <div class="plan-price">${fmtBRL(p.price_brl_cents)}<span>/mês</span></div>
+        <div class="plan-price">${fmtPlanPrice(p)}<span>/mês</span></div>
         <ul>
           <li><strong>${fmtNum(p.daily_ai_messages)}</strong> mensagens de IA por dia</li>
           <li>Até <strong>${fmtNum(p.max_projects)}</strong> projetos</li>
           <li><strong>${fmtBytes(p.storage_bytes)}</strong> de armazenamento</li>
           <li>Programação, sites, documentos, jogos 2D e 3D e automações</li>
+          <li>Qualidade real dos modelos ativos, sem versão fraca; limite é de quantidade</li>
+          ${p.id === "free" ? `<li>Amostra: 2 modos avançados/dia,
+            5 imagens/dia, 1 vídeo/dia, 1 música/dia</li>` : ""}
         </ul>
         <button class="btn ${p.is_current || p.id === "free" ? "" : "btn-primary"} btn-block" type="button"
           data-checkout="${p.id}" ${p.is_current || p.id === "free" ? "disabled" : ""}>
@@ -2657,7 +3249,7 @@ async function renderPlans() {
       <table class="msg-table plans-compare">
         <thead><tr><th>Recurso</th>${plans.map((p) =>
           `<th class="${p.featured ? "featured-col" : ""}">${esc(p.name)}<br>
-           <span class="muted small">${fmtBRL(p.price_brl_cents)}/mês</span></th>`).join("")}
+           <span class="muted small">${fmtPlanPrice(p)}/mês</span></th>`).join("")}
         </tr></thead>
         <tbody>${quotaRows.map(([label, value]) => `<tr><td>${esc(label)}</td>${
           plans.map((p) => `<td class="${p.featured ? "featured-col" : ""}">${esc(value(p))}</td>`).join("")
@@ -2669,11 +3261,13 @@ async function renderPlans() {
         </tbody>
       </table>
     </div>
-    <p class="muted small plans-note">Pagamento processado com segurança pelo
+    <p class="muted small plans-note">${en
+      ? "Payment is processed securely by Stripe (card). Your subscription is only activated after the provider confirms payment."
+      : `Pagamento processado com segurança pelo
       Mercado Pago (Pix, boleto e cartão) ou Stripe (cartão). A assinatura só é
-      ativada após a confirmação do pagamento pelo provedor.<br>
+      ativada após a confirmação do pagamento pelo provedor.`}<br>
       Dúvidas ou cancelamento: <a href="mailto:usaesuporte@gmail.com">usaesuporte@gmail.com</a> ·
-      <a href="/termos">Termos de Uso</a> · <a href="/privacidade">Privacidade</a></p>`;
+      <a href="${localizedPath("/termos")}">Termos de Uso</a> · <a href="${localizedPath("/privacidade")}">Privacidade</a></p>`;
   document.querySelectorAll("[data-checkout]").forEach((b) =>
     b.addEventListener("click", () => {
       const plan = plans.find((p) => p.id === b.dataset.checkout);
@@ -2685,6 +3279,8 @@ async function renderSettings() {
   const status = await api("/api/v1/providers/status");
   state.provider = status;
   updateProviderChip();
+  await loadModels();
+  applyModelCatalog(status);
   if (state.user.role === "OWNER") {
     api("/api/v1/admin/resources").then((r) => {
       const box = $("#resources-box"); if (!box) return;
@@ -2715,7 +3311,15 @@ async function renderSettings() {
         <button class="btn" id="settings-theme" type="button">Alternar tema claro/escuro</button>
       </div>
       <div class="stat-card">
-        <h3>Provedor de IA (Azure OpenAI)</h3>
+        <h3>Modelos de IA do chat</h3>
+        <p class="muted small">${CHAT_MODELS.map((m) =>
+          `${esc(m.label)} (${esc(m.provider)}): <strong>${esc(modelStatusText(m.id))}</strong>`
+          + `${modelAvailability(m.id).region
+            ? ` · região ${esc(modelAvailability(m.id).region)}` : ""}`)
+          .join("<br>")}<br>
+          Modelo pendente aparece no seletor desabilitado, sem promessa
+          de disponibilidade, até a ativação ser confirmada pela API.</p>
+        <h3>Provedor base (Azure OpenAI)</h3>
         <p>Status: <span class="badge ${status.status === "configured" ? "completed" : "failed"}">
           ${status.status === "configured" ? "configurado" : "não configurado"}</span></p>
         <p class="muted small">
@@ -2929,21 +3533,30 @@ function legalHtml(kind) {
   if (kind === "privacidade") return `
     <p><a href="/">← Voltar</a></p>
     <h1>Política de Privacidade</h1>
-    <p class="muted">Pandora Astra · Vigência: 23 de dezembro de 2026 · Contato: ${support}</p>
+    <p class="muted">Pandora Astra · Vigência: 24 de dezembro de 2026 · Contato: ${support}</p>
     <h2>1. Quem trata seus dados</h2>
-    <p>O Pandora Astra é operado pelo seu proprietário, que atua como controlador dos dados pessoais tratados na plataforma para as finalidades desta política. O canal oficial para privacidade, suporte e exercício de direitos é ${support}.</p>
+    <p>O Pandora Astra foi criado por David Ferreira Magalhães e é operado por David Ferreira Magalhães, que atua como controlador dos dados pessoais tratados na plataforma para as finalidades desta política. O canal oficial para privacidade, suporte e exercício de direitos é ${support}.</p>
     <h2>2. Dados que coletamos</h2>
     <ul><li><strong>Cadastro:</strong> nome, e-mail, senha protegida por hash, plano, aceite dos termos e data de criação.</li>
-    <li><strong>Uso:</strong> conversas, prompts, projetos, arquivos, anexos, artefatos, memórias que você salvar, jobs e registros de consumo/cotas/tokens.</li>
+    <li><strong>Uso:</strong> conversas, prompts, projetos, arquivos, anexos, artefatos, memórias que você salvar, jobs, registros de consumo/cotas/tokens e o modelo de IA escolhido e o que efetivamente respondeu (com provedor), para operar o seletor de modelos, aplicar cotas e auditar custos internos.</li>
     <li><strong>Pagamento:</strong> plano, provedor (Mercado Pago ou Stripe), status da assinatura e identificadores da transação. Não armazenamos número completo de cartão; o pagamento ocorre no ambiente do provedor.</li>
     <li><strong>Técnicos e segurança:</strong> sessões, registros de acesso e eventos necessários para operar, prevenir abuso e investigar falhas.</li>
-    <li><strong>Modo visitante:</strong> mensagens do teste sem cadastro, cookie de sessão temporária e hashes de IP/dispositivo usados só para aplicar o limite de mensagens e prevenir abuso; ao cadastrar ou entrar, a conversa pode migrar para a sua conta.</li></ul>
+    <li><strong>Modo visitante:</strong> mensagens do teste sem cadastro, cookie de sessão temporária e hashes de IP/dispositivo usados só para aplicar o limite de mensagens e prevenir abuso; contador de visitas agregado (página, dia e tipo humano/bot/desconhecido) com hash de salt rotativo diário, sem guardar IP nem navegador em texto puro; ao cadastrar ou entrar, a conversa pode migrar para a sua conta.</li></ul>
     <h2>3. Para que usamos</h2>
     <p>Para criar e proteger sua conta, entregar os serviços de IA e criação, aplicar cotas do plano, processar assinaturas, prestar suporte, prevenir fraude/abuso, cumprir obrigações legais e melhorar a plataforma com métricas agregadas.</p>
     <h2>4. Bases legais (LGPD)</h2>
     <p>Tratamos dados principalmente para executar o contrato com você, cumprir obrigação legal/regulatória, exercer direitos em processos e, quando aplicável, por legítimo interesse em segurança e melhoria do serviço, sempre com proporcionalidade. Quando o consentimento for a base, você pode revogá-lo pelo suporte, sem afetar tratamentos anteriores lícitos.</p>
-    <h2>5. Compartilhamento</h2>
-    <p>Compartilhamos apenas o necessário com provedores que viabilizam o serviço, como infraestrutura em nuvem e modelo de IA (Microsoft Azure, podendo haver processamento fora do Brasil conforme a região do recurso), pagamentos (Mercado Pago e Stripe) e envio de e-mail transacional, observadas as hipóteses de transferência internacional da LGPD. Prompts e arquivos podem ser processados por esses provedores para gerar a resposta solicitada. Não vendemos dados pessoais.</p>
+    <h2>5. Compartilhamento e subprocessadores</h2>
+    <p>Compartilhamos apenas o necessário com subprocessadores que viabilizam o serviço:</p>
+    <ul>
+    <li><strong>Microsoft Azure</strong> — infraestrutura em nuvem e serviço dos modelos do chat (Azure OpenAI/Azure AI Foundry): modelo base GPT-6.3 Astra e, quando ativos, Grok 4.7 e Claude Opus 5.6 servidos pela Azure.</li>
+    <li><strong>xAI</strong> — criadora do modelo Grok 4.7; envolvida apenas quando esse modelo estiver ativo na plataforma e for selecionado, nos termos do serviço Azure que o disponibiliza.</li>
+    <li><strong>Anthropic</strong> — criadora do modelo Claude Opus 5.6; envolvida apenas quando esse modelo estiver ativo na plataforma e for selecionado, nos termos do serviço Azure que o disponibiliza.</li>
+    <li><strong>Mercado Pago e Stripe</strong> — processamento de pagamentos e assinaturas.</li>
+    <li><strong>Provedor de e-mail transacional</strong> — envio de mensagens da conta e de suporte.</li>
+    </ul>
+    <p>Em regra, seu prompt é enviado apenas ao serviço do modelo ativo selecionado; ferramentas de direção e geração podem usar o modelo base, e a resposta indica o modelo que respondeu quando a plataforma fornece essa informação. Modelo marcado no seletor como "ativação pendente" ou "indisponível" não recebe seus prompts enquanto não estiver ativo. Prompts, arquivos e contexto necessário podem ser processados por esses subprocessadores para gerar a resposta solicitada, prevenir abuso e cumprir obrigações legais, conforme os contratos e políticas de cada provedor.</p>
+    <p><strong>Regiões e transferência internacional:</strong> o processamento pode ocorrer fora do Brasil, na região Azure do recurso configurado para cada modelo. Quando a plataforma souber a região, ela pode ser exibida no seletor ou no painel administrativo; não prometemos uma região específica além da exibida. A transferência internacional observa as hipóteses da LGPD (art. 33), como execução do contrato com você e garantias contratuais dos provedores. Não vendemos dados pessoais.</p>
     <h2>6. Seus direitos</h2>
     <p>Nos termos da LGPD (art. 18), você pode pedir gratuitamente confirmação do tratamento, acesso, correção, anonimização, bloqueio ou eliminação de dados desnecessários, excessivos ou em desconformidade, portabilidade quando aplicável, eliminação de dados tratados com consentimento, informação sobre compartilhamentos e sobre não consentir, revogação do consentimento, oposição e revisão de decisões unicamente automatizadas que afetem seus interesses, além de peticionar à ANPD e a órgãos de defesa do consumidor. Envie o pedido para ${support} ou pelo canal Reclamações e Sugestões; confirmação/acesso em formato simplificado é imediato ou, em declaração completa, em até 15 dias. Podemos pedir confirmação de identidade para proteger sua conta.</p>
     <h2>7. Retenção e exclusão</h2>
@@ -2953,23 +3566,25 @@ function legalHtml(kind) {
     <h2>9. Crianças e adolescentes</h2>
     <p>O serviço é destinado a pessoas capazes de contratar. O tratamento de dados de crianças e adolescentes, quando houver, observará o melhor interesse e as exigências da LGPD e do Estatuto da Criança e do Adolescente.</p>
     <h2>10. Cookies e armazenamento local</h2>
-    <p>Usamos cookie de sessão para manter você conectado e armazenamento local para preferências como tema e modo de chat. Não usamos esses recursos para vender publicidade comportamental.</p>
+    <p>Usamos cookie de sessão para manter você conectado e armazenamento local para preferências como tema, modo de chat e modelo de IA escolhido no seletor. Não usamos esses recursos para vender publicidade comportamental.</p>
     <h2>11. Alterações</h2>
     <p>Podemos atualizar esta política. Mudanças relevantes serão avisadas na plataforma ou por e-mail, com nova data de vigência.</p>
     <p>Suporte e privacidade: ${support} · <a href="/termos">Termos de Uso</a></p>`;
   return `
     <p><a href="/">← Voltar</a></p>
     <h1>Termos de Uso</h1>
-    <p class="muted">Pandora Astra · Vigência: 23 de dezembro de 2026 · Suporte: ${support}</p>
+    <p class="muted">Pandora Astra · Vigência: 24 de dezembro de 2026 · Suporte: ${support}</p>
     <h2>1. O que é o Pandora Astra</h2>
-    <p>O Pandora Astra é uma plataforma de inteligência artificial para conversar, programar, criar sites, projetos, documentos, jogos 2D e 3D, artefatos e automações, conforme os recursos efetivamente disponíveis e as cotas do seu plano. Recursos indisponíveis no servidor são marcados como indisponíveis, com o motivo, e não fazem parte da oferta enquanto não estiverem ativos.</p>
+    <p>O Pandora Astra é uma plataforma de inteligência artificial criada por David Ferreira Magalhães, para conversar, programar, criar sites, projetos, documentos, jogos 2D e 3D, artefatos e automações, conforme os recursos efetivamente disponíveis e as cotas do seu plano. Recursos indisponíveis no servidor são marcados como indisponíveis, com o motivo, e não fazem parte da oferta enquanto não estiverem ativos.</p>
+    <p>No chat há um seletor de modelo: <strong>GPT-6.3 Astra</strong> (Microsoft Azure) é o modelo base; <strong>Grok 4.7</strong> (xAI via Microsoft Azure) e <strong>Claude Opus 5.6</strong> (Anthropic via Microsoft Azure) só fazem parte da oferta quando o seletor os mostrar como ativos. Modelo marcado como "ativação pendente" ou "indisponível" não está disponível, não gera direito de uso e não tem data de ativação prometida. Se o modelo escolhido ficar indisponível, a plataforma pode responder com o modelo base ou recusar a geração com aviso; a resposta indica o modelo que efetivamente respondeu quando essa informação é fornecida. Sua escolha fica salva no navegador e passa a valer quando o modelo for ativado.</p>
     <h2>2. Cadastro e conta</h2>
     <p>Você deve fornecer dados verdadeiros, manter sua senha em sigilo e responder pelas atividades da sua conta. Avise imediatamente o suporte se suspeitar de acesso não autorizado. Contas podem ser bloqueadas em caso de fraude, abuso, risco de segurança ou descumprimento destes termos, com registro administrativo.</p>
     <h2>3. Modo visitante e plano Free de teste</h2>
-    <p>Sem cadastro, o modo visitante permite testar o chat com limite pequeno — atualmente 5 mensagens no total por sessão, modos até Balanced, sem projetos, arquivos, downloads ou painel administrativo. Ao atingir o limite, é necessário criar conta para continuar; a conversa de visitante pode ser migrada para a conta criada ou acessada. Tentativas de burlar o limite podem ser bloqueadas por controles anti-abuso.</p>
-    <p>O plano Free é gratuito e limitado — atualmente 5 mensagens de IA por dia, 1 projeto e 20 MB de armazenamento — apenas para testar a plataforma. Gerações de programação, site, documento, jogo e automação contam na cota diária. Os limites vigentes são os exibidos na página de Planos.</p>
+    <p>Sem cadastro, o modo visitante é uma amostra do potencial: qualidade real dos modelos ativos do seletor (inclusive modos Pro, Ultra e Auto) com limite de quantidade — atualmente 5 mensagens no total por sessão, sem projetos, arquivos, downloads ou painel administrativo. Ao atingir o limite, é necessário criar conta para continuar; a conversa de visitante pode ser migrada para a conta criada ou acessada. Tentativas de burlar o limite podem ser bloqueadas por controles anti-abuso.</p>
+    <p>O plano Free é gratuito e é a amostra do potencial da máquina e das ferramentas: a qualidade não é degradada (mesmos modelos ativos do seletor, mesmos motores e mesmos parâmetros de qualidade dos planos pagos); os limites são de quantidade — atualmente 5 mensagens de IA por dia (das quais até 2 em modos avançados Pro/Ultra/Auto), 1 projeto, 20 MB de armazenamento, 5 imagens, 1 vídeo, 3 vozes, 2 transcrições e 1 música por dia. Gerações de programação, site, documento, jogo e automação contam na cota diária. Para produzir em volume, é necessário assinar um plano pago, liberado somente após a confirmação do pagamento. Os limites vigentes são os exibidos na página de Planos e aplicados no servidor.</p>
     <h2>4. Planos pagos e cotas</h2>
-    <p>Starter, Creator, Pro, Ultra e Business são mensais e só são liberados após confirmação do pagamento pelo Mercado Pago ou Stripe. Clicar em assinar ou abrir o checkout não libera plano pago. Cada plano tem cotas diárias de IA/gerações, limite de projetos e armazenamento exibidos antes da contratação e aplicados no servidor. Ao atingir a cota, novas gerações podem ser recusadas até a renovação diária ou troca de plano.</p>
+    <p>Starter, Creator, Pro, Ultra e Business são mensais e só são liberados após confirmação do pagamento pelo Mercado Pago ou Stripe. Todos os planos, incluindo visitante e Free, têm a mesma qualidade nos modelos ativos; o que muda é a quantidade (cotas). Custos e preços internos cobrados pelos provedores de modelo (Microsoft Azure, xAI e Anthropic) não alteram o preço do seu plano durante o período já contratado; o preço exibido antes da contratação é o preço do plano. Cada mensagem conta na cota do plano independentemente do modelo ativo escolhido, salvo regra diversa exibida na página de Planos antes da contratação. Clicar em assinar ou abrir o checkout não libera plano pago. Cada plano tem cotas diárias de IA/gerações, limite de projetos e armazenamento exibidos antes da contratação e aplicados no servidor. Ao atingir a cota, novas gerações podem ser recusadas até a renovação diária ou troca de plano.</p>
+    <p>Além das assinaturas, o <strong>Astra GameVerse</strong> vende pacotes avulsos de créditos gamer (pagamento único, sem renovação): no Brasil em reais via Mercado Pago e, na versão em inglês, em dólar via Stripe, pelos preços exibidos antes da compra. Abrir o checkout ou voltar dele não libera crédito: os créditos só entram na conta após a confirmação do pagamento pela API do provedor ou por reconciliação verificada, e são consumidos depois da cota mensal do plano, sem expirar no fim do mês. Em caso de reembolso, estorno ou chargeback confirmado, os créditos daquele pacote são removidos do saldo (inclusive abatendo cota futura se já tiverem sido usados). Conteúdo do GameVerse é fictício, gerado por IA, sem afiliação com qualquer franquia de jogos.</p>
     <h2>5. Pagamento, renovação e cancelamento</h2>
     <p>Preços, moeda e forma de pagamento são mostrados antes da contratação. Assinaturas podem renovar automaticamente conforme a autorização dada no provedor de pagamento, até cancelamento. Você pode cancelar a renovação pelos canais do provedor ou pedindo ajuda em ${support}; o cancelamento evita cobranças futuras e o acesso pago permanece até o fim do período já pago, salvo regra diversa informada na oferta ou exigência legal. Após o término, a conta volta ao Free, sem apagar automaticamente seus projetos.</p>
     <h2>6. Arrependimento e reembolso</h2>
@@ -2984,7 +3599,7 @@ function legalHtml(kind) {
     <h2>10. Privacidade</h2>
     <p>O tratamento de dados pessoais segue a <a href="/privacidade">Política de Privacidade</a> e a LGPD. Para exercer direitos ou tirar dúvidas, escreva para ${support}.</p>
     <h2>11. Disponibilidade e limites</h2>
-    <p>Buscamos manter o serviço disponível e seguro, mas podem ocorrer manutenção, falhas de provedores, limites de capacidade e interrupções. Avisaremos manutenções programadas quando viável. Na extensão permitida por lei, não respondemos por perdas indiretas decorrentes de uso indevido, conteúdo não revisado ou indisponibilidade de terceiros, sem afastar responsabilidades legais por defeito do serviço.</p>
+    <p>Buscamos manter o serviço disponível e seguro, mas podem ocorrer manutenção, falhas ou limites dos provedores de modelo (Microsoft Azure, xAI e Anthropic), limites de capacidade e interrupções. A disponibilidade de um modelo de terceiro pode mudar por decisão ou falha do provedor; nesse caso o seletor passa a mostrar o estado real e o modelo base continua sendo a alternativa, sem prejuízo dos direitos do consumidor sobre o período já pago. Avisaremos manutenções programadas quando viável. Na extensão permitida por lei, não respondemos por perdas indiretas decorrentes de uso indevido, conteúdo não revisado ou indisponibilidade de terceiros, sem afastar responsabilidades legais por defeito do serviço.</p>
     <h2>12. Suspensão e encerramento</h2>
     <p>Podemos suspender recursos ou contas para proteger usuários, cumprir ordem legal ou impedir abuso. Quando possível, informaremos o motivo e o canal de suporte. Você pode parar de usar e pedir exclusão da conta pelo suporte, observadas retenções legais.</p>
     <h2>13. Alterações destes termos</h2>
@@ -3027,7 +3642,7 @@ async function renderAdmin() {
     return;
   }
   stopAdminRefresh();
-  const tabs = [["overview", "Visão geral"], ["support", "Reclamações e Sugestões"], ["users", "Usuários"], ["billing", "Assinaturas"],
+  const tabs = [["overview", "Visão geral"], ["visits", "Visitas"], ["support", "Reclamações e Sugestões"], ["users", "Usuários"], ["billing", "Assinaturas"],
     ["usage", "Consumo"], ["operations", "Projetos/Jobs"], ["system", "Sistema"],
     ["settings", "Configurações"]];
   $("#content").innerHTML = `
@@ -3044,17 +3659,17 @@ async function renderAdmin() {
   await loadAdminTab();
   adminTimer = setInterval(() => {
     if (state.view === "admin" && !document.hidden) loadAdminTab(true);
-  }, 30000);
+  }, 10000);
 }
 async function loadAdminTab(quiet = false) {
   const body = $("#admin-body"); if (!body) return;
   try {
-    const loaders = { overview: adminOverview, support: adminSupport, users: adminUsers, billing: adminBilling,
+    const loaders = { overview: adminOverview, visits: adminVisits, support: adminSupport, users: adminUsers, billing: adminBilling,
       usage: adminUsage, operations: adminOperations, system: adminSystem,
       settings: adminSettings };
     await loaders[adminTab](body);
     const up = $("#admin-updated");
-    if (up) up.textContent = "Atualizado " + new Date().toLocaleTimeString("pt-BR");
+    if (up) up.textContent = "Atualizado " + new Date().toLocaleString("pt-BR");
   } catch (err) {
     if (!quiet) body.innerHTML = stateBoxHtml("error", "Falha no painel: " + err.message, "admin-retry");
     $("#admin-retry")?.addEventListener("click", () => loadAdminTab());
@@ -3083,11 +3698,156 @@ function adminAlertsHtml(alerts) {
     ${(alerts.recent || []).length ? alerts.recent.slice(0, 10).map((a) => `<p class="muted small">[${esc(a.severity)}] ${esc(a.title)} · ${fmtNum(a.occurrences)}x · e-mail: ${esc(a.email_status)} · ${fmtDate(a.last_seen_at)}</p>`).join("") : `<p class="muted small">Nenhum alerta registrado.</p>`}
     <p class="muted small">${esc(alerts.note || "")}</p></section>`;
 }
+const VISIT_KIND_LABELS = { human: "Humano confirmado (beacon)", bot: "Bot conhecido",
+  unknown: "Desconhecido (sem beacon)", internal: "Interno (você)" };
+function adminVisitsHtml(v) {
+  if (!v) return "";
+  const t = v.today_counts, tot = v.total_counts;
+  const kindCards = (counts, suffix) => Object.keys(VISIT_KIND_LABELS).map((k) =>
+    `<div class="stat-card"><div class="muted small">${VISIT_KIND_LABELS[k]} ${suffix}</div>
+     <div class="value">${fmtNum(counts.by_kind[k].views)}</div>
+     <div class="muted small">${fmtNum(counts.by_kind[k].visitors)} visitante(s)</div></div>`).join("");
+  return `
+    <div class="cards admin-cards">
+      <div class="stat-card"><div class="muted small">Sessões ativas agora</div>
+        <div class="value">${fmtNum(v.active_now.sessions)}</div>
+        <div class="muted small">heartbeat últimos ${Math.round(v.active_now.window_seconds / 60)} min</div></div>
+      <div class="stat-card"><div class="muted small">Views hoje</div><div class="value">${fmtNum(t.views)}</div>
+        <div class="muted small">${fmtNum(t.visitors)} visitante(s) hoje</div></div>
+      <div class="stat-card"><div class="muted small">Views total</div><div class="value">${fmtNum(tot.views)}</div>
+        <div class="muted small">${fmtNum(tot.visitors)} visitante(s) no total</div></div>
+      ${kindCards(t, "hoje")}
+    </div>
+    <div class="admin-grid">
+      <section class="panel-box"><h3>Ativos agora por página</h3>
+        ${v.active_now.by_page.length ? v.active_now.by_page.map((a) =>
+          `<p class="muted">${esc(a.path)} · ${esc(VISIT_KIND_LABELS[a.kind] || a.kind)} · <strong>${fmtNum(a.sessions)}</strong> sessão(ões)</p>`).join("")
+          : `<p class="muted">Nenhuma sessão ativa agora.</p>`}</section>
+      <section class="panel-box"><h3>Total por tipo</h3>
+        ${Object.keys(VISIT_KIND_LABELS).map((k) =>
+          `<p class="muted">${VISIT_KIND_LABELS[k]}: <strong>${fmtNum(tot.by_kind[k].views)}</strong> views · ${fmtNum(tot.by_kind[k].visitors)} visitante(s)</p>`).join("")}
+        <p class="muted small">Contando desde ${v.counting_since ? fmtDate(v.counting_since) : "agora"}.</p></section>
+    </div>
+    <h3 class="section-title">Por página</h3>
+    ${adminTable(["Página", "Views hoje", "Visitantes hoje", "Views total", "Visitantes total"],
+      v.pages.map((p) => `<tr><td>${esc(p.path)}</td><td>${fmtNum(p.views_today)}</td>
+        <td>${fmtNum(p.visitors_today)}</td><td>${fmtNum(p.views_total)}</td>
+        <td>${fmtNum(p.visitors_total)}</td></tr>`).join(""))}
+    <p class="muted small">${esc(v.note)} Atualiza sozinho a cada 10 segundos.</p>`;
+}
+async function adminVisits(body) {
+  const v = await api(`${API}/admin/visits`);
+  body.innerHTML = adminVisitsHtml(v);
+}
+/* Uso por modelo no admin: só o que a API fornecer (by_model e
+   variações). Sem dado = aviso honesto, nunca número inventado.
+   Preço/região internos idem: exibidos apenas se a API informar. */
+function adminModelRows(...sources) {
+  const rows = [];
+  const pushRow = (item, fallback) => {
+    if (!item || typeof item !== "object") return;
+    const value = item.model || item.model_id || item.id || item.label
+      || item.name || fallback;
+    if (!value) return;
+    rows.push({
+      label: modelLabel(value),
+      provider: providerLabel(item.provider || item.model_provider)
+        || chatModelByValue(value)?.provider || "—",
+      messages: firstNum(item, ["messages", "responses", "count",
+        "quantity", "requests", "total"]),
+      inputTokens: firstNum(item, ["input_tokens", "tokens_input",
+        "prompt_tokens"]),
+      outputTokens: firstNum(item, ["output_tokens", "tokens_output",
+        "completion_tokens"]),
+      totalTokens: firstNum(item, ["total_tokens", "tokens_total"])
+        ?? (() => {
+          const i = firstNum(item, ["input_tokens", "prompt_tokens"]);
+          const o = firstNum(item, ["output_tokens", "completion_tokens"]);
+          return i !== null && o !== null ? i + o : null;
+        })(),
+      cost: internalPriceText(item)
+        + (firstNum(item, ["responses_without_cost"])
+          ? ` (${fmtNum(item.responses_without_cost)} sem custo conhecido)`
+          : ""),
+      fallbacks: firstNum(item, ["fallbacks", "fallback_count"]),
+      region: item.region || item.location || "",
+    });
+  };
+  for (const src of sources) {
+    if (!src || typeof src !== "object") continue;
+    for (const key of ["by_model", "usage_by_model", "model_usage",
+                       "models_usage", "tokens_by_model"]) {
+      const list = src[key] || src.usage?.[key] || src.tokens?.[key];
+      if (Array.isArray(list)) list.forEach((item) => pushRow(item));
+      else if (list && typeof list === "object") {
+        Object.entries(list).forEach(([k, v]) => pushRow(
+          typeof v === "object" ? v : { quantity: v }, k));
+      }
+    }
+    if (rows.length) break;
+  }
+  return rows;
+}
+function adminModelsHtml(...sources) {
+  const catalogRows = CHAT_MODELS.map((m) => {
+    const info = modelAvailability(m.id);
+    return `<tr><td><strong>${esc(m.label)}</strong>${m.base
+        ? ' <span class="badge model">base</span>' : ""}</td>
+      <td>${esc(m.provider)}</td>
+      <td><span class="badge ${info.status === "available" ? "completed"
+        : info.status === "unavailable" ? "failed" : "running"}">`
+      + `${esc(modelStatusText(m.id))}</span>`
+      + `${info.reason && info.status !== "available"
+        ? `<br><span class="muted small">${esc(info.reason)}</span>` : ""}</td>
+      <td>${esc(info.region || "não informada pela API")}</td>
+      <td>${esc(info.internalPrice || "não informado pela API")}</td></tr>`;
+  }).join("");
+  const usageRows = adminModelRows(...sources);
+  const costBlock = sources.find((src) => src?.cost
+    && typeof src.cost === "object")?.cost
+    || sources.find((src) => src?.tokens?.cost)?.tokens?.cost;
+  return `<section class="panel-box admin-models"><h3>Modelos do chat</h3>
+    <p class="muted small">Estado real vindo de /models ou /capabilities.
+      Modelo pendente não é oferecido como disponível ao usuário.
+      Região e preço interno só aparecem quando a API informa —
+      sem estimativa inventada.</p>
+    ${adminTable(["Modelo", "Provedor", "Estado", "Região", "Preço interno"],
+      catalogRows)}
+    <h4>Uso por modelo</h4>
+    ${usageRows.length
+      ? adminTable(["Modelo", "Provedor", "Mensagens", "Tokens entrada",
+                    "Tokens saída", "Tokens total", "Custo interno"],
+          usageRows.map((r) => `<tr><td><strong>${esc(r.label)}</strong>`
+            + `${r.region ? `<br><span class="muted small">${esc(r.region)}</span>` : ""}</td>`
+            + `<td>${esc(r.provider)}</td>`
+            + `<td>${fmtNum(r.messages)}`
+            + `${r.fallbacks ? `<br><span class="muted small">${fmtNum(r.fallbacks)} fallback(s) p/ base</span>` : ""}</td>`
+            + `<td>${fmtNum(r.inputTokens)}</td>`
+            + `<td>${fmtNum(r.outputTokens)}</td>`
+            + `<td>${fmtNum(r.totalTokens)}</td>`
+            + `<td>${esc(r.cost || "não informado")}</td></tr>`).join(""))
+      : `<p class="muted small">A API ainda não fornece uso por modelo `
+        + `(by_model). Quando fornecer, mensagens, tokens e custo `
+        + `interno aparecem aqui por modelo.</p>`}
+    ${costBlock ? `<p class="muted small">Custo interno conhecido: `
+      + `${costBlock.amount !== null && costBlock.amount !== undefined
+        ? `US$ ${Number(costBlock.amount).toFixed(4)}` : "não estimado"}`
+      + `${costBlock.responses_without_cost
+        ? ` · ${fmtNum(costBlock.responses_without_cost)} resposta(s) sem preço conhecido (fora da soma)` : ""}`
+      + `${costBlock.note ? ` · ${esc(costBlock.note)}` : ""}</p>` : ""}
+  </section>`;
+}
 async function adminOverview(body) {
-  const d = await api(`${API}/admin/overview`);
+  const [d, visits] = await Promise.all([
+    api(`${API}/admin/overview`),
+    api(`${API}/admin/visits`).catch(() => null),
+    loadModels(),
+  ]);
+  applyModelCatalog(d);
   const c = d.counts, r = d.resources, gb = (b) => (b / 1024 ** 3).toFixed(1) + " GB";
   body.innerHTML = `
     ${d.maintenance.enabled ? `<div class="banner banner-warn"><strong>Modo manutenção ligado.</strong> ${esc(d.maintenance.message)}</div>` : ""}
+    ${visits ? `<h3 class="section-title">Visitas em tempo real</h3>${adminVisitsHtml(visits)}` : ""}
     <div class="cards admin-cards">
       ${[["Usuários", c.users], ["Bloqueados", c.blocked_users], ["Projetos", c.projects],
          ["Conversas", c.conversations], ["Jobs", c.jobs], ["Jobs com falha", c.failed_jobs],
@@ -3100,6 +3860,7 @@ async function adminOverview(body) {
       <section class="panel-box"><h3>Assinaturas</h3>${adminBars(d.subscriptions_by_status)}</section>
       <section class="panel-box"><h3>Jobs por status</h3>${adminBars(d.jobs_by_status)}</section>
       <section class="panel-box"><h3>Uso por serviço</h3>${adminBars(d.usage_by_service, "quantity")}</section>
+      ${adminModelsHtml(d)}
       <section class="panel-box"><h3>Máquina agora</h3><p class="muted">
         CPU: ${r.cpu_logical} lógicos · RAM livre ${gb(r.ram_free_bytes)} de ${gb(r.ram_total_bytes)}<br>
         GPU: ${r.gpu ? `${esc(r.gpu.name)} · ${r.gpu.vram_used_mb}/${r.gpu.vram_total_mb} MiB · ${r.gpu.util_percent}%` : "não detectada"}<br>
@@ -3200,18 +3961,21 @@ async function adminBilling(body) {
 }
 async function adminUsage(body) {
   const d = await api(`${API}/admin/usage`);
+  await loadModels();
+  applyModelCatalog(d);
   body.innerHTML = `
     <div class="cards admin-cards">
       <div class="stat-card"><div class="muted small">Tokens entrada</div><div class="value">${fmtNum(d.tokens.input_tokens)}</div></div>
       <div class="stat-card"><div class="muted small">Tokens saída</div><div class="value">${fmtNum(d.tokens.output_tokens)}</div></div>
       <div class="stat-card"><div class="muted small">Tokens hoje</div><div class="value">${fmtNum(d.tokens.total_tokens_today)}</div></div>
       <div class="stat-card"><div class="muted small">Respostas com usage</div><div class="value">${fmtNum(d.tokens.responses_with_usage)}</div></div>
-      <div class="stat-card"><div class="muted small">Custo monetário (GPT-6.3)</div><div class="value">não estimado</div>
-        <div class="muted small">sem preço oficial publicado; tokens reais, conversão seria só estimativa</div></div>
+      <div class="stat-card"><div class="muted small">Custo monetário (modelos)</div><div class="value">só com preço da API</div>
+        <div class="muted small">tokens reais; custo interno só quando a API informar preço do modelo, sem estimativa inventada</div></div>
     </div><p class="muted small">${esc(d.tokens.cost_note)}</p>
     <div class="admin-grid">
       <section class="panel-box"><h3>Por serviço</h3>${adminBars(d.by_service, "quantity")}</section>
       <section class="panel-box"><h3>Por plano</h3>${adminBars(d.by_plan, "quantity")}</section>
+      ${adminModelsHtml(d)}
     </div>
     <h3 class="section-title">Por usuário</h3>
     ${adminTable(["Usuário", "Plano", "Registros", "Quantidade", "Hoje"],
@@ -3245,10 +4009,12 @@ async function adminOperations(body) {
         <td>${esc(p.owner_name)}<br><span class="muted small">${esc(p.owner_email)}</span></td>
         <td>${esc(p.kind || "project")}</td><td>${p.files}</td><td>${fmtBytes(p.bytes)}</td><td>${fmtDate(p.updated_at)}</td></tr>`).join(""))}
     <h3 class="section-title">Conversas</h3>
-    ${adminTable(["Conversa", "Dono", "Modo", "Mensagens", "Atualizado"],
+    ${adminTable(["Conversa", "Dono", "Modo", "Modelo", "Mensagens", "Atualizado"],
       d.conversations.map((c) => `<tr><td>${esc(c.title)}${c.archived ? ' <span class="badge archived">arquivada</span>' : ""}</td>
         <td>${esc(c.owner_name)}<br><span class="muted small">${esc(c.owner_email)}</span></td>
-        <td>${esc(c.mode || "")}</td><td>${c.messages}</td><td>${fmtDate(c.updated_at)}</td></tr>`).join(""))}`;
+        <td>${esc(c.mode || "")}</td>
+        <td>${(c.model || c.model_id) ? esc(modelLabel(c.model || c.model_id)) : "—"}</td>
+        <td>${c.messages}</td><td>${fmtDate(c.updated_at)}</td></tr>`).join(""))}`;
   $("#admin-ops-filter").addEventListener("submit", (e) => {
     e.preventDefault(); const f = new FormData(e.target);
     body.dataset.q = f.get("q"); body.dataset.status = f.get("status"); loadAdminTab();
@@ -3263,6 +4029,7 @@ async function adminOperations(body) {
 async function adminSystem(body) {
   const d = await api(`${API}/admin/system`), r = d.resources;
   const bk = await api(`${API}/admin/backup/status`).catch(() => null);
+  const mt = await api(`${API}/admin/mautic`).catch(() => null);
   const gb = (b) => (b / 1024 ** 3).toFixed(1) + " GB";
   body.innerHTML = `
     <div class="cards admin-cards">
@@ -3299,6 +4066,15 @@ async function adminSystem(body) {
           `<p class="muted small">${esc(b.name)} · ${(b.size_bytes / 1024 ** 2).toFixed(2)} MB · ${esc(b.modified_at)}</p>`).join("") ||
           `<p class="muted small">Nenhum backup ainda no destino.</p>`}`
         : `<p class="muted small">Status do backup indisponível.</p>`}
+    </section>
+    <section class="panel-box"><h3>Prospecção Mautic (somente opt-in)</h3>
+      ${mt ? `<p class="muted">Opt-ins no cadastro: <strong>${fmtNum(mt.optins?.total || 0)}</strong> ·
+        sincronizados: ${fmtNum(mt.optins?.synced || 0)} · descadastrados: ${fmtNum(mt.optins?.unsubscribed || 0)}<br>
+        Contatos Mautic: ${fmtNum(mt.mautic?.contacts || 0)} · envios: ${fmtNum(mt.mautic?.sent || 0)} ·
+        aberturas: ${fmtNum(mt.mautic?.opens || 0)} · cliques: ${fmtNum(mt.mautic?.clicks || 0)} ·
+        descadastros: ${fmtNum(mt.mautic?.unsubscribes || 0)}<br>
+        Remetente ${esc(mt.sender)} · <a href="${esc(mt.panel)}" target="_blank" rel="noopener">abrir painel Mautic Astra</a></p>`
+        : `<p class="muted small">Métricas Mautic indisponíveis.</p>`}
     </section>
     <h3 class="section-title">Erros recentes</h3>
     ${adminTable(["Job", "Tipo", "Erro", "Quando"],
@@ -3526,7 +4302,8 @@ async function renderProfile() {
         ${p.bio ? `<p>${esc(p.bio)}</p>` : ""}
         <p><span class="badge">${esc(u.role)}</span> <span class="badge">plano ${esc(p.plan.name || u.plan_id)}</span></p>
         <form id="avatar-form" class="row-actions">
-          <label class="btn btn-sm">Enviar foto
+          <label class="btn btn-sm" id="avatar-label" tabindex="0" role="button"
+            aria-label="Enviar foto de perfil">Enviar foto
             <input id="avatar-input" type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden></label>
           ${p.avatar_url ? `<button class="btn btn-sm" id="avatar-remove" type="button">Remover foto</button>` : ""}
           <span class="muted small">PNG, JPG, GIF ou WebP até 3 MB</span>
@@ -3756,7 +4533,7 @@ async function renderProfile() {
   $("#logout-all").addEventListener("click", async () => {
     if (!confirm("Sair de todos os dispositivos, incluindo este?")) return;
     await api(`${API}/profile/sessions/logout-all`, { method: "POST" }).catch(() => {});
-    location.href = "/entrar";
+    location.href = localizedPath("/entrar");
   });
   $("#delete-form").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -3764,7 +4541,7 @@ async function renderProfile() {
     try {
       await api(`${API}/profile/delete-account`, { method: "POST",
         body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())) });
-      location.href = "/entrar";
+      location.href = localizedPath("/entrar");
     } catch (err) { toast(err.message); }
   });
 }
@@ -4113,16 +4890,35 @@ async function renderStudios() {
     <div class="studios-grid">
       <section class="panel-box" id="studio-image">
         <h3>Gerar imagem ${capBadge(caps.image)}</h3>
-        <p class="muted small">PNG real gerado localmente (SDXL), com fila.</p>
+        <p class="muted small">PNG ultra-realista: GPT-6.3 dirige o prompt
+          e o motor local gera na GPU A10. Rápido = FLUX.2 Klein 4B;
+          qualidade máxima = Qwen-Image-2512 FP8; edição =
+          Qwen-Image-Edit-2511 FP8 (envie uma imagem). Fallback SDXL é
+          sempre rotulado no resultado.</p>
         ${capReason(caps.image)}
         <label class="field">Descrição da imagem
           <textarea id="img-prompt" rows="2" maxlength="2000"
             placeholder="Ex.: um farol roxo sobre o mar ao pôr do sol"></textarea></label>
+        <label class="field">Motor
+          <select id="img-mode">
+            <option value="auto">Automático (qualidade / edição)</option>
+            <option value="speed">Rápido · FLUX.2 Klein 4B</option>
+            <option value="quality">Qualidade máxima · Qwen-Image-2512 FP8</option>
+            <option value="edit">Edição · Qwen-Image-Edit-2511 FP8</option>
+            <option value="sdxl">Fallback · SDXL</option>
+          </select></label>
+        <label class="field">Imagem para editar (opcional)
+          <input id="img-edit-file" type="file" accept="image/png,image/jpeg,image/webp"></label>
         <label class="field">Tamanho
           <select id="img-size">
             <option value="1024x1024">Quadrada 1024×1024</option>
-            <option value="768x1024">Retrato 768×1024</option>
-            <option value="1024x768">Paisagem 1024×768</option>
+            <option value="1328x1328">Quadrada máxima 1328×1328 (Qwen)</option>
+            <option value="1664x928">Horizontal máxima 1664×928 (Qwen)</option>
+            <option value="928x1664">Vertical máxima 928×1664 (Qwen)</option>
+            <option value="832x1216">Retrato 832×1216</option>
+            <option value="1216x832">Paisagem 1216×832</option>
+            <option value="768x1344">Vertical 9:16 · 768×1344</option>
+            <option value="1344x768">Horizontal 16:9 · 1344×768</option>
           </select></label>
         <button class="btn btn-primary" id="img-generate" type="button" ${dis("image")}>Gerar imagem</button>
         ${jobProgressHtml("img-progress")}
@@ -4131,11 +4927,46 @@ async function renderStudios() {
 
       <section class="panel-box" id="studio-video">
         <h3>Criar vídeo ${capBadge(caps.video)}</h3>
-        <p class="muted small">MP4 real (ffmpeg): um slide por linha.</p>
+        <p class="muted small">Vídeo IA: descreva e o GPT-6.3 escreve o
+          roteiro, o SDXL gera as cenas na GPU e a montagem sai em
+          1920×1080/1080×1920 com movimento e transições. Ou monte por
+          slides de texto abaixo.</p>
         ${capReason(caps.video)}
+        <label class="field">Descreva o vídeo (IA)
+          <textarea id="vid-ai-prompt" rows="3" maxlength="2000"
+            placeholder="Ex.: comercial de uma pizzaria artesanal, forno a lenha, queijo derretendo, família feliz"></textarea></label>
+        <label class="field">Cenas
+          <select id="vid-ai-scenes">
+            <option value="3">3 cenas</option>
+            <option value="5" selected>5 cenas</option>
+            <option value="8">8 cenas</option>
+          </select></label>
+        <label class="field"><span><input id="vid-ai-narration" type="checkbox" checked>
+          Narração por voz</span></label>
+        <label class="field"><span><input id="vid-ai-captions" type="checkbox" checked>
+          Legendas nas cenas</span></label>
+        <button class="btn btn-primary" id="vid-ai-generate" type="button" ${dis("video")}>Gerar vídeo com IA</button>
+        <hr>
+        <p class="muted small"><strong>Wan2.2 (principal):</strong> clipe
+          de movimento real ~5s em 720P/24fps, texto ou imagem de
+          primeiro frame, dirigido pelo GPT-6.3 e gerado na GPU.
+          Sem áudio. Se o Wan estiver indisponível, sai o vídeo IA
+          atual acima, rotulado como fallback.</p>
+        <label class="field">Descreva o clipe Wan2.2
+          <textarea id="vid-wan-prompt" rows="3" maxlength="2000"
+            placeholder="Ex.: uma raposa correndo na neve ao amanhecer, câmera acompanhando de lado"></textarea></label>
+        <label class="field">Imagem de primeiro frame (opcional)
+          <input id="vid-wan-image" type="file" accept="image/png,image/jpeg,image/webp"></label>
+        <label class="field">Formato Wan2.2
+          <select id="vid-wan-format">
+            <option value="16:9">16:9 · 1280×704</option>
+            <option value="9:16">9:16 · 704×1280</option>
+          </select></label>
+        <button class="btn btn-primary" id="vid-wan-generate" type="button" ${dis("video")}>Gerar clipe Wan2.2</button>
+        <hr>
         <label class="field">Título
           <input id="vid-title" maxlength="120" value="Meu vídeo"></label>
-        <label class="field">Slides (uma legenda por linha)
+        <label class="field">Slides (uma legenda por linha, máx. 30)
           <textarea id="vid-slides" rows="4" maxlength="4000"
             placeholder="Abertura&#10;O problema&#10;A solução"></textarea></label>
         <label class="field">Formato
@@ -4146,7 +4977,7 @@ async function renderStudios() {
           </select></label>
         <label class="field">Narração (opcional, vira voz no vídeo)
           <textarea id="vid-narration" rows="2" maxlength="2000"></textarea></label>
-        <button class="btn btn-primary" id="vid-generate" type="button" ${dis("video")}>Criar vídeo</button>
+        <button class="btn" id="vid-generate" type="button" ${dis("video")}>Criar vídeo de slides</button>
         ${jobProgressHtml("vid-progress")}
         <div id="vid-result" class="studio-result"></div>
       </section>
@@ -4184,9 +5015,23 @@ async function renderStudios() {
 
       <section class="panel-box" id="studio-music">
         <h3>Música ${capBadge(caps.music)}</h3>
-        <p class="muted small">Composição procedural gerada por código em
-          WAV — não é IA generativa.</p>
-        <label class="field">Estilo
+        <p class="muted small">${esc(caps.music?.description || "Música em WAV.")}</p>
+        ${caps.music?.reason ? `<p class="muted small">${esc(caps.music.reason)}</p>` : ""}
+        <label class="field">Descreva a música (IA)
+          <textarea id="music-prompt" rows="2" maxlength="1000"
+            placeholder="Ex.: funk brasileiro, guitarra, metais, 105 bpm, vocal masculino"></textarea></label>
+        <label class="field">Letra (opcional; vazio = instrumental)
+          <textarea id="music-lyrics" rows="3" maxlength="4000"
+            placeholder="[verse]&#10;...&#10;[chorus]&#10;..."></textarea></label>
+        <label class="field">Duração IA (segundos)
+          <input id="music-duration" type="number" min="5" max="180" value="30"></label>
+        <label class="field">Modo
+          <select id="music-provider">
+            <option value="auto">Automático (IA se instalada; senão procedural rotulado)</option>
+            <option value="generative">Só IA generativa</option>
+            <option value="procedural">Só procedural (código, não é IA)</option>
+          </select></label>
+        <label class="field">Estilo (procedural / base do prompt)
           <select id="music-style">
             <option value="pop">Pop</option><option value="lofi">Lo-fi</option>
             <option value="ambiente">Ambiente</option><option value="jazz">Jazz</option>
@@ -4217,6 +5062,38 @@ async function renderStudios() {
             placeholder="Ex.: contrato, orçamento, jogo 3D…"></label>
         <button class="btn btn-primary" id="research-run" type="button">Pesquisar e gerar relatório</button>
         <div id="research-result" class="studio-result"></div>
+      </section>
+
+      <section class="panel-box" id="studio-automation">
+        <h3>Automações ${capBadge(caps.automation)}</h3>
+        <p class="muted small">Uma automação gera o relatório/resumo de um
+          documento seu — com a IA GPT-6.3 Astra quando configurada (se a
+          IA falhar, o relatório avisa e usa resumo extrativo, sem fingir).
+          Rode agora ou agende diário/semanal: o agendador do servidor
+          executa sozinho e cada execução fica no histórico, com o
+          relatório salvo em Artefatos. Consome a cota diária de
+          automações do seu plano; falha reembolsa.</p>
+        ${capReason(caps.automation)}
+        <label class="field">Nome da automação
+          <input id="auto-name" maxlength="160"
+            placeholder="Ex.: Resumo semanal de vendas"></label>
+        <label class="field">Documento de origem (seus artefatos)
+          <select id="auto-source"><option value="">— colar texto abaixo —</option></select></label>
+        <label class="field">…ou cole o texto do documento
+          <textarea id="auto-text" rows="4" maxlength="50000"
+            placeholder="Cole aqui o documento que a automação vai resumir/relatar"></textarea></label>
+        <label class="field">Instrução (opcional)
+          <input id="auto-instruction" maxlength="1000"
+            placeholder="Ex.: destacar valores e prazos"></label>
+        <label class="field">Agendamento
+          <select id="auto-schedule">
+            <option value="manual">Manual (só quando eu executar)</option>
+            <option value="daily">Diário (automático)</option>
+            <option value="weekly">Semanal (automático)</option>
+          </select></label>
+        <button class="btn btn-primary" id="auto-create" type="button">Criar automação</button>
+        <div id="auto-list" class="studio-result"></div>
+        <div id="auto-result" class="studio-result"></div>
       </section>
 
       <section class="panel-box flow-editor-panel" id="studio-flow">
@@ -4268,6 +5145,11 @@ async function renderStudios() {
         </div>
         ${jobProgressHtml("flow-progress")}
         <div id="flow-result" class="studio-result"></div>
+        <h4>Histórico de execuções deste fluxo</h4>
+        <div id="flow-history" class="studio-result">
+          <p class="muted small">Carregue ou salve um fluxo para ver o
+            histórico (status, tempo e relatório de cada execução).</p>
+        </div>
       </section>
 
       <section class="panel-box" id="studio-prompts">
@@ -4388,40 +5270,162 @@ async function renderStudios() {
   $("#img-generate").addEventListener("click", (e) => busy(e.target, async () => {
     const prompt = $("#img-prompt").value.trim();
     if (!prompt) throw new Error("Descreva a imagem.");
-    const job = await api(`${API}/images/generate`, {
-      method: "POST",
-      body: JSON.stringify({ prompt, size: $("#img-size").value }),
-    });
+    // Direção GPT-6.3 roda antes de enfileirar (até ~30s): o timeout
+    // padrão de 20s abortava a chamada e a imagem "não gerava".
+    const mode = $("#img-mode").value;
+    const editFile = $("#img-edit-file").files?.[0];
+    let job;
+    if (editFile) {
+      const form = new FormData();
+      form.append("file", editFile);
+      form.append("prompt", prompt);
+      form.append("mode", mode === "auto" || mode === "quality" ? "edit" : mode);
+      form.append("size", $("#img-size").value);
+      job = await apiForm(`${API}/images/edit`, form);
+    } else {
+      if (mode === "edit") throw new Error("Escolha uma imagem para editar.");
+      job = await api(`${API}/images/generate`, {
+        method: "POST",
+        signal: AbortSignal.timeout(90000),
+        body: JSON.stringify({ prompt, size: $("#img-size").value, mode }),
+      });
+    }
     showJobProgress("img-progress", job);
     const done = await pollJob(job.poll_url,
       (j) => showJobProgress("img-progress", j));
+    const img = done.result?.image || {};
+    const res = img.resources || {};
+    const engineNote = img.engine_label
+      ? `${esc(img.engine_label)}${img.fallback ? " (fallback rotulado)" : ""} · `
+      : "";
+    const upscaleNote = `<p class="muted small">${engineNote}${img.width}×${img.height}`
+      + (img.upscale?.applied ? ` · ${esc(img.upscale.method)}${img.upscale.ai_upscale ? " (IA)" : " (não é IA)"} sobre ${img.upscale.original_width}×${img.upscale.original_height}` : "")
+      + (res.vram_peak_mb ? ` · VRAM pico ${(res.vram_peak_mb / 1024).toFixed(1)}/${res.vram_total_mb ? (res.vram_total_mb / 1024).toFixed(0) : "?"} GB` : "")
+      + (res.worker_rss_mb ? ` · RAM worker ${(res.worker_rss_mb / 1024).toFixed(1)} GB` : "")
+      + (res.model_cached ? " · modelo em cache" : "") + "</p>";
     $("#img-result").innerHTML = `
       <img class="studio-img" src="${API}/images/jobs/${done.id}/file.png"
            alt="${esc(prompt)}">
+      ${upscaleNote}
       <a class="btn btn-primary" href="${API}/images/jobs/${done.id}/download.png">Baixar PNG</a>`;
     toast("Imagem pronta.");
   }));
 
+  const showVideoResult = (done) => {
+    const r = done.result || {};
+    const url = r.download_url;
+    const notes = [
+      r.script_source ? `Roteiro: ${r.script_source === "gpt-6.3" ? "GPT-6.3" : "reserva (sem IA)"}` : "",
+      r.montage ? `Montagem: ${r.montage}` : "",
+      r.video_encoder ? `Encoder: ${r.video_encoder} (${r.encoder_hardware || ""})` : "",
+      r.resources?.vram_peak_mb
+        ? `GPU ${r.resources.gpu || ""} · VRAM pico ${(r.resources.vram_peak_mb / 1024).toFixed(1)}/${r.resources.vram_total_mb ? (r.resources.vram_total_mb / 1024).toFixed(0) : "?"} GB · batch ${r.resources.batch_size || "-"} · RAM worker ${r.resources.worker_rss_mb ? (r.resources.worker_rss_mb / 1024).toFixed(1) + " GB" : "-"}${r.resources.model_cached ? " · modelo em cache" : ""}`
+        : "",
+      r.label ? `Motor: ${r.label}` : "",
+      r.mode ? `Modo: ${r.mode === "i2v" ? "imagem→vídeo" : "texto→vídeo"} · ${r.width || ""}×${r.height || ""} · ${r.frames || ""} frames/${r.fps || ""}fps · ${r.steps || ""} steps` : "",
+      r.director_source ? `Direção: ${r.director_source === "gpt-6.3" ? "GPT-6.3" : "reserva (sem IA)"}` : "",
+      r.audio_note || "",
+      r.wan_fallback_reason ? `Fallback (Wan2.2 não gerou): ${r.wan_fallback_reason}` : "",
+      r.director_fallback_reason || "",
+      r.script_fallback_reason || "", r.montage_fallback_reason || "",
+      r.narration_fallback_reason || "", r.caption_fallback_reason || "",
+      r.encoder_fallback_reason || "",
+    ].filter(Boolean);
+    $("#vid-result").innerHTML = url
+      ? `<video class="studio-img" controls src="${esc(url)}"></video>
+         ${notes.map((n) => `<p class="muted small">${esc(n)}</p>`).join("")}
+         <a class="btn btn-primary" href="${esc(url)}">Baixar MP4</a>`
+      : `<p class="muted">Vídeo pronto em Artefatos.</p>`;
+  };
+
+  $("#vid-ai-generate").addEventListener("click", (e) => busy(e.target, async () => {
+    const prompt = $("#vid-ai-prompt").value.trim();
+    if (prompt.length < 3) throw new Error("Descreva o vídeo que você quer.");
+    const job = await api(`${API}/media/video-ai`, {
+      method: "POST",
+      signal: AbortSignal.timeout(60000),
+      body: JSON.stringify({
+        prompt,
+        title: $("#vid-title").value.trim() === "Meu vídeo"
+          ? "" : $("#vid-title").value.trim(),
+        format: $("#vid-format").value,
+        scenes: Number($("#vid-ai-scenes").value) || 5,
+        narration: $("#vid-ai-narration").checked,
+        captions: $("#vid-ai-captions").checked,
+      }),
+    });
+    if (job.sdxl_available === false) {
+      toast("GPU de imagem indisponível: cenas procedurais rotuladas.");
+    }
+    showJobProgress("vid-progress", job);
+    const done = await pollJob(job.poll_url,
+      (j) => showJobProgress("vid-progress", j), 30 * 60 * 1000);
+    showVideoResult(done);
+    toast("Vídeo IA pronto.");
+  }));
+
+  $("#vid-wan-generate").addEventListener("click", (e) => busy(e.target, async () => {
+    const prompt = $("#vid-wan-prompt").value.trim();
+    if (prompt.length < 3) throw new Error("Descreva o clipe Wan2.2.");
+    let imageBase64 = null;
+    const file = $("#vid-wan-image").files[0];
+    if (file) {
+      if (file.size > 8 * 1024 * 1024) throw new Error("Imagem acima de 8 MB.");
+      imageBase64 = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(new Error("Não consegui ler a imagem."));
+        reader.readAsDataURL(file);
+      });
+    }
+    const job = await api(`${API}/media/video-wan`, {
+      method: "POST",
+      signal: AbortSignal.timeout(60000),
+      body: JSON.stringify({
+        prompt,
+        title: $("#vid-title").value.trim() === "Meu vídeo"
+          ? "" : $("#vid-title").value.trim(),
+        format: $("#vid-wan-format").value,
+        provider: "auto",
+        image_base64: imageBase64,
+        narration: $("#vid-ai-narration").checked,
+        captions: $("#vid-ai-captions").checked,
+      }),
+    });
+    if (job.wan_available === false) {
+      toast("Wan2.2 indisponível: vídeo IA atual como fallback rotulado.");
+    }
+    showJobProgress("vid-progress", job);
+    const done = await pollJob(job.poll_url,
+      (j) => showJobProgress("vid-progress", j), 90 * 60 * 1000);
+    showVideoResult(done);
+    toast(done.result?.provider === "wan2.2-ti2v-5b"
+      ? "Clipe Wan2.2 pronto." : "Vídeo pronto (fallback rotulado).");
+  }));
+
   $("#vid-generate").addEventListener("click", (e) => busy(e.target, async () => {
-    const lines = $("#vid-slides").value.split("\n").map((s) => s.trim()).filter(Boolean);
+    let lines = $("#vid-slides").value.split("\n").map((s) => s.trim()).filter(Boolean);
     if (!lines.length) throw new Error("Escreva pelo menos um slide.");
+    if (lines.length > 30) {
+      toast("Máximo de 30 slides: usando os 30 primeiros.");
+      lines = lines.slice(0, 30);
+    }
     const job = await api(`${API}/media/video`, {
       method: "POST",
+      // Direção GPT-6.3 síncrona no servidor (até ~30s) > timeout 20s.
+      signal: AbortSignal.timeout(90000),
       body: JSON.stringify({
         title: $("#vid-title").value.trim() || "Meu vídeo",
         format: $("#vid-format").value,
-        slides: lines.map((caption) => ({ caption, seconds: 3 })),
-        narration_text: $("#vid-narration").value.trim(),
+        slides: lines.map((caption) => ({
+          caption: caption.slice(0, 2000), seconds: 3 })),
+        narration_text: $("#vid-narration").value.trim().slice(0, 2000),
       }),
     });
     showJobProgress("vid-progress", job);
     const done = await pollJob(job.poll_url,
       (j) => showJobProgress("vid-progress", j));
-    const url = done.result?.download_url;
-    $("#vid-result").innerHTML = url
-      ? `<video class="studio-img" controls src="${esc(url)}"></video>
-         <a class="btn btn-primary" href="${esc(url)}">Baixar MP4</a>`
-      : `<p class="muted">Vídeo pronto em Artefatos.</p>`;
+    showVideoResult(done);
     toast("Vídeo pronto.");
   }));
 
@@ -4471,15 +5475,33 @@ async function renderStudios() {
   }));
 
   $("#music-generate").addEventListener("click", (e) => busy(e.target, async () => {
-    const data = await api(`${API}/music/generate`, {
+    let data = await api(`${API}/music/generate`, {
       method: "POST",
-      body: JSON.stringify({ style: $("#music-style").value, bars: 8 }),
+      body: JSON.stringify({
+        provider: $("#music-provider").value,
+        prompt: $("#music-prompt").value.trim(),
+        lyrics: $("#music-lyrics").value.trim(),
+        duration_seconds: Number($("#music-duration").value) || 30,
+        style: $("#music-style").value, bars: 8,
+      }),
     });
+    // Job assíncrono (ACE-Step leva minutos): polling com progresso real.
+    while (data.poll_url && !["completed", "failed", "cancelled"].includes(data.status)) {
+      $("#music-result").innerHTML = `
+        <p>${esc(data.stage || "Gerando música…")} — ${data.progress || 0}%</p>
+        <progress max="100" value="${data.progress || 0}" style="width:100%"></progress>
+        <p class="muted small">Pode fechar esta tela: a faixa fica em Música quando concluir.</p>`;
+      await new Promise((r) => setTimeout(r, 2000));
+      data = await api(data.poll_url);
+    }
+    if (data.status === "failed") throw new Error(data.error || "Falha na geração de música.");
+    data = data.result || data;
     const track = data.track || data;
     const url = `${API}/music/tracks/${track.id}/download`;
     $("#music-result").innerHTML = `
       <p><strong>${esc(track.title || "Faixa")}</strong>
-        <span class="muted small">${esc(data.label || "")}</span></p>
+        <span class="muted small">${esc(data.label || track.label || "")}</span></p>
+      ${data.fallback_reason ? `<p class="muted small">Fallback procedural: ${esc(data.fallback_reason)}</p>` : ""}
       <audio controls src="${url}"></audio>
       <a class="btn btn-primary" href="${url}">Baixar WAV</a>`;
   }));
@@ -4879,6 +5901,7 @@ async function renderStudios() {
     feStatus(`Salvo às ${new Date().toLocaleTimeString("pt-BR")}.`);
     await feRefreshSaved();
     $("#fe-saved").value = String(saved.id);
+    feLoadHistory();
     return saved;
   }
   function feApplyDefinition(definition, name) {
@@ -4934,6 +5957,7 @@ async function renderStudios() {
     fe.id = flow.id; fe.dirty = false;
     feApplyDefinition(flow.definition, flow.name);
     feStatus(`Carregado: ${flow.name}`);
+    feLoadHistory();
   }));
   $("#fe-delete").addEventListener("click", (e) =>
     busy(e.target, async () => {
@@ -4951,6 +5975,65 @@ async function renderStudios() {
     });
     fe.dirty = true; feRender();
   });
+  const FE_STATUS_PT = { completed: "✓ concluída", failed: "✕ falhou",
+    skipped: "— pulada", running: "… executando", queued: "… na fila" };
+  const feDuration = (ms) => ms == null ? "" :
+    ms < 1000 ? ` · ${ms} ms` : ` · ${(ms / 1000).toFixed(1).replace(".", ",")} s`;
+  function feRenderReport(job) {
+    const steps = job.result?.steps || [];
+    const sum = job.result?.summary || {
+      total: steps.length,
+      completed: steps.filter((x) => x.status === "completed").length,
+      failed: steps.filter((x) => x.status === "failed").length,
+      skipped: steps.filter((x) => x.status === "skipped").length };
+    const head = job.status === "failed"
+      ? `<p><strong>✕ Fluxo falhou</strong> — ${esc(job.result?.error ||
+          job.error || job.stage || "erro desconhecido")}</p>
+         <p class="muted small">A cota desta execução foi reembolsada.
+           Etapas já concluídas mantêm o consumo real delas.</p>`
+      : `<p><strong>✓ Fluxo concluído</strong> — ${sum.completed} de
+           ${sum.total} etapa(s) concluída(s)${sum.skipped
+             ? `, ${sum.skipped} pulada(s)` : ""}${feDuration(
+             job.result?.duration_ms)}.</p>`;
+    $("#flow-result").innerHTML = head +
+      (job.result?.stopped_reason
+        ? `<p class="muted small">${esc(job.result.stopped_reason)}</p>` : "") +
+      steps.map((st) => `<p class="muted small"><strong>${st.index}.
+        ${esc(st.name)}</strong> — ${FE_STATUS_PT[st.status] || esc(st.status)}${feDuration(st.duration_ms)}${st.error
+          ? `: ${esc(st.error)}` : ""}${st.artifact_id
+          ? ` · <button class="btn btn-sm" type="button"
+              data-flow-artifact="${st.artifact_id}">Ver documento gerado</button>`
+          : ""}</p>` +
+        (st.output ? `<pre class="studio-pre">${esc(
+          String(st.output).slice(0, 2000))}</pre>` : "")).join("") +
+      (job.result?.quota_note
+        ? `<p class="muted small">${esc(job.result.quota_note)}</p>` : "");
+    document.querySelectorAll("[data-flow-artifact]").forEach((b) =>
+      b.addEventListener("click", () => navigate("artifacts")));
+  }
+  async function feLoadHistory() {
+    const box = $("#flow-history");
+    if (!fe.id) return;
+    try {
+      const data = await api(`${API}/flows/${fe.id}/runs`);
+      const runs = data.runs || [];
+      box.innerHTML = runs.length ? runs.map((r) => {
+        const sum = r.result?.summary;
+        return `<p class="muted small">${fmtDate(r.created_at)} —
+          <strong>${FE_STATUS_PT[r.status] || esc(r.status)}</strong>${sum
+            ? ` (${sum.completed}/${sum.total} etapas)` : ""}${feDuration(
+            r.result?.duration_ms)}
+          <button class="btn btn-sm" type="button"
+            data-flow-run="${r.id}">Ver relatório</button></p>`;
+      }).join("") : `<p class="muted small">Nenhuma execução ainda.
+        Clique em “Salvar e executar”.</p>`;
+      box.querySelectorAll("[data-flow-run]").forEach((b) =>
+        b.addEventListener("click", async () => {
+          feRenderReport(await api(`${API}/flows/runs/${b.dataset.flowRun}`));
+          $("#flow-result").scrollIntoView({ behavior: "smooth" });
+        }));
+    } catch (err) { box.textContent = err.message; }
+  }
   $("#fe-run").addEventListener("click", (e) => busy(e.target, async () => {
     const saved = await feSave();
     const order = feOrder();
@@ -4961,35 +6044,36 @@ async function renderStudios() {
       body: JSON.stringify({ input: $("#fe-input").value }),
     });
     showJobProgress("flow-progress", job);
-    const done = await pollJob(job.poll_url, (j) => {
-      showJobProgress("flow-progress", j);
-      const match = /Etapa (\d+)\//.exec(j.stage || "");
-      if (match) {
-        const current = order[Number(match[1]) - 1];
-        order.forEach((n) => {
-          if (n.runState === "running") n.runState = "completed";
-        });
-        if (current) current.runState = "running";
-        feRender();
-      }
-    }).catch((err) => {
-      order.forEach((n) => {
-        if (n.runState === "running") n.runState = "failed";
+    let lastJob = job;
+    let done;
+    try {
+      done = await pollJob(job.poll_url, (j) => {
+        lastJob = j;
+        showJobProgress("flow-progress", j);
+        const match = /Etapa (\d+)\//.exec(j.stage || "");
+        if (match) {
+          const current = order[Number(match[1]) - 1];
+          order.forEach((n) => {
+            if (n.runState === "running") n.runState = "completed";
+          });
+          if (current) current.runState = "running";
+          feRender();
+        }
       });
-      feRender(); throw err;
-    });
+    } catch (err) {
+      // Falha também mostra o relatório completo por etapa (não some).
+      const steps = lastJob.result?.steps || [];
+      steps.forEach((st, k) => { if (order[k]) order[k].runState = st.status; });
+      feRender();
+      if (steps.length) feRenderReport(lastJob);
+      await feLoadHistory();
+      throw err;
+    }
     const steps = done.result?.steps || [];
-    steps.forEach((s, i) => { if (order[i]) order[i].runState = s.status; });
+    steps.forEach((st, k) => { if (order[k]) order[k].runState = st.status; });
     feRender();
-    $("#flow-result").innerHTML =
-      `<p>Fluxo concluído (${steps.filter((s) =>
-        s.status === "completed").length}/${steps.length} etapa(s) concluídas` +
-      `${done.result?.stopped_reason
-        ? ` — ${esc(done.result.stopped_reason)}` : ""}).</p>` +
-      steps.map((s) => `<p class="muted small">${s.index}. ${esc(s.name)}
-        — ${esc(s.status)}${s.error ? `: ${esc(s.error)}` : ""}</p>` +
-        (s.output ? `<pre class="studio-pre">${esc(
-          String(s.output).slice(0, 2000))}</pre>` : "")).join("");
+    feRenderReport(done);
+    await feLoadHistory();
     toast("Fluxo concluído.");
   }));
   (async () => {
@@ -5028,6 +6112,140 @@ async function renderStudios() {
     feNew();
     await feRefreshSaved();
   })();
+
+  /* ---------- Automações (painel real: criar/executar/agendar) ---------- */
+  const AUTO_SCHEDULE_PT = { manual: "Manual", daily: "Diário (automático)",
+    weekly: "Semanal (automático)" };
+  const AUTO_SOURCE_PT = { ai: "IA GPT-6.3 Astra",
+    extractive: "resumo extrativo (sem IA)" };
+  async function autoRefreshSources() {
+    try {
+      const data = await api(`${API}/artifacts?type=document`);
+      const docs = (data.artifacts || []).slice(0, 100);
+      $("#auto-source").innerHTML =
+        `<option value="">— colar texto abaixo —</option>` +
+        docs.map((a) => `<option value="${a.id}">${esc(a.name)}</option>`).join("");
+    } catch { /* colar texto continua disponível */ }
+  }
+  async function autoLoadList() {
+    const box = $("#auto-list");
+    try {
+      const data = await api(`${API}/automations`);
+      const list = data.automations || [];
+      fe.automations = list;
+      box.innerHTML = list.length ? `<h4>Suas automações (${list.length})</h4>` +
+        list.map((a) => `<div class="row-item"><span class="grow">
+          <strong>${esc(a.name)}</strong>
+          <span class="muted small">${a.enabled ? "ativa" : "desativada"} ·
+            ${AUTO_SCHEDULE_PT[a.schedule] || esc(a.schedule)}${a.next_run_at
+              ? ` · próxima: ${fmtDate(a.next_run_at)}` : ""}${a.last_run_at
+              ? ` · última: ${fmtDate(a.last_run_at)}` : " · nunca executou"}</span></span>
+          <button class="btn btn-sm btn-primary" type="button" data-auto-run="${a.id}"
+            ${a.enabled ? "" : "disabled"}>Executar agora</button>
+          <button class="btn btn-sm" type="button" data-auto-history="${a.id}">Histórico</button>
+          <button class="btn btn-sm" type="button" data-auto-toggle="${a.id}"
+            data-enabled="${a.enabled ? 1 : 0}">${a.enabled ? "Desativar" : "Ativar"}</button>
+          <button class="btn btn-sm btn-danger" type="button" data-auto-delete="${a.id}">Excluir</button>
+        </div>`).join("")
+        : `<p class="muted small">Nenhuma automação ainda. Crie a primeira
+             acima: escolha um documento (ou cole o texto), dê um nome e
+             clique em “Criar automação”. Depois use “Executar agora”.</p>`;
+      box.querySelectorAll("[data-auto-run]").forEach((b) =>
+        b.addEventListener("click", () => busy(b, async () => {
+          $("#auto-result").innerHTML =
+            `<p class="muted small">Executando… gerando o relatório.</p>`;
+          const data2 = await api(`${API}/automations/${b.dataset.autoRun}/run`,
+            { method: "POST", signal: AbortSignal.timeout(180000) });
+          autoRenderRun(data2.run);
+          await autoLoadList();
+          toast("Automação concluída: relatório gerado.");
+        })));
+      box.querySelectorAll("[data-auto-history]").forEach((b) =>
+        b.addEventListener("click", () => busy(b, async () => {
+          const data2 = await api(`${API}/automations/${b.dataset.autoHistory}`);
+          const runs = data2.runs || [];
+          $("#auto-result").innerHTML = `<h4>Histórico — ${esc(data2.automation.name)}</h4>` +
+            (runs.length ? runs.map((r) => `<p class="muted small">
+              ${fmtDate(r.started_at)} — <strong>${r.status === "completed"
+                ? "✓ concluída" : r.status === "failed" ? "✕ falhou" : esc(r.status)}</strong>
+              · disparo: ${r.trigger === "scheduled" ? "agendado" :
+                r.trigger === "flow" ? "pelo Flow" : "manual"}${r.source
+                ? ` · método: ${AUTO_SOURCE_PT[r.source] || esc(r.source)}` : ""}${r.error
+                ? ` · erro: ${esc(r.error)}` : ""}
+              ${r.result_text ? `<button class="btn btn-sm" type="button"
+                data-auto-report="${r.id}">Ver relatório</button>` : ""}</p>`).join("")
+              : `<p class="muted small">Nenhuma execução ainda.</p>`);
+          $("#auto-result").querySelectorAll("[data-auto-report]").forEach((rb) =>
+            rb.addEventListener("click", () => {
+              const run = runs.find((r) => String(r.id) === rb.dataset.autoReport);
+              if (run) autoRenderRun(run);
+            }));
+        })));
+      box.querySelectorAll("[data-auto-toggle]").forEach((b) =>
+        b.addEventListener("click", () => busy(b, async () => {
+          await api(`${API}/automations/${b.dataset.autoToggle}`, {
+            method: "PATCH",
+            body: JSON.stringify({ enabled: b.dataset.enabled !== "1" }),
+          });
+          await autoLoadList();
+        })));
+      box.querySelectorAll("[data-auto-delete]").forEach((b) =>
+        b.addEventListener("click", () => busy(b, async () => {
+          if (!confirm("Excluir esta automação e o histórico dela?")) return;
+          await api(`${API}/automations/${b.dataset.autoDelete}`,
+            { method: "DELETE" });
+          $("#auto-result").innerHTML = "";
+          await autoLoadList();
+          toast("Automação excluída.");
+        })));
+    } catch (err) { box.textContent = err.message; }
+  }
+  function autoRenderRun(run) {
+    if (!run) return;
+    $("#auto-result").innerHTML =
+      `<p><strong>${run.status === "completed" ? "✓ Relatório gerado" :
+        "✕ A automação falhou"}</strong>${run.source
+        ? ` · método: ${AUTO_SOURCE_PT[run.source] || esc(run.source)}` : ""}` +
+      `${run.finished_at ? ` · ${fmtDate(run.finished_at)}` : ""}</p>` +
+      (run.error ? `<p class="muted small">Erro: ${esc(run.error)}.
+        A cota desta execução foi reembolsada.</p>` : "") +
+      (run.result_text ? `<pre class="studio-pre">${esc(
+        String(run.result_text).slice(0, 6000))}</pre>` : "") +
+      (run.result_artifact_id ? `<button class="btn btn-sm" type="button"
+        id="auto-open-artifact">Abrir em Artefatos</button>` : "");
+    $("#auto-open-artifact")?.addEventListener("click",
+      () => navigate("artifacts"));
+  }
+  $("#auto-create").addEventListener("click", (e) => busy(e.target, async () => {
+    const name = $("#auto-name").value.trim();
+    if (!name) throw new Error("Dê um nome à automação.");
+    let artifactId = Number($("#auto-source").value) || null;
+    const text = $("#auto-text").value.trim();
+    if (!artifactId) {
+      if (!text) throw new Error(
+        "Escolha um documento de origem ou cole o texto do documento.");
+      const created = await api(`${API}/artifacts`, {
+        method: "POST",
+        body: JSON.stringify({ name: `Documento — ${name}`,
+          type: "document", content: text }),
+      });
+      artifactId = created.artifact.id;
+    }
+    const data = await api(`${API}/automations`, {
+      method: "POST",
+      body: JSON.stringify({ name, artifact_id: artifactId,
+        instruction: $("#auto-instruction").value.trim(),
+        schedule: $("#auto-schedule").value }),
+    });
+    toast(data.automation.schedule === "manual"
+      ? "Automação criada. Use “Executar agora” na lista."
+      : `Automação criada e agendada (${AUTO_SCHEDULE_PT[data.automation.schedule]}).`);
+    $("#auto-text").value = "";
+    await autoRefreshSources();
+    await autoLoadList();
+  }));
+  autoRefreshSources();
+  autoLoadList();
 
   const loadPrompts = async () => {
     try {
@@ -5533,6 +6751,8 @@ async function loadExecutablePanel(projectId) {
 /* ---------- Modo visitante: chat direto, limite pequeno ---------- */
 let guestSending = false, guestAbort = null;
 function guestPaint(status) {
+  // Estado multi-modelo pode vir no status do visitante.
+  applyModelCatalog(status);
   const box = $("#guest-messages");
   if (box) {
     // Visitante: copiar/compartilhar em cada mensagem; gostei, ouvir
@@ -5552,6 +6772,13 @@ function guestPaint(status) {
 }
 async function showGuest() {
   showOnly("#guest-view");
+  const guestMode = $("#guest-mode");
+  if (guestMode) guestMode.value = state.chatMode;
+  refreshModelSelectors();
+  // /models pode ser público no backend multi-modelo; se exigir conta,
+  // o estado honesto (base ativa, demais pendentes) já está no seletor
+  // e o /guest/status acima também pode trazer o catálogo.
+  loadModels().catch(() => {});
   try { guestPaint(await api("/api/v1/guest/status")); } catch {}
   $("#guest-input")?.focus();
 }
@@ -5567,14 +6794,16 @@ async function guestSend() {
   input.value = "";
   const box = $("#guest-messages");
   box.insertAdjacentHTML("beforeend",
-    `<div class="msg user"><div class="msg-role">Você</div><div class="msg-body">${formatMsgContent(text)}</div></div>
-     <div class="msg assistant" id="guest-thinking"><div class="msg-role">Pandora Astra</div><div class="msg-body">Pensando…</div></div>`);
+    `<div class="msg user"><div class="msg-role">Você</div><div class="msg-body">${formatMsgContent(text)}</div><div class="msg-meta">modelo ${esc(effectiveChatModel().label)}</div></div>
+     <div class="msg assistant" id="guest-thinking"><div class="msg-role">Pandora Astra</div><div class="msg-body">Pensando…</div><div class="msg-meta"></div></div>`);
   box.scrollTop = box.scrollHeight;
   try {
     const resp = await fetch("/api/v1/guest/chat/stream", {
       method: "POST", credentials: "same-origin", signal: guestAbort.signal,
       headers: { "Content-Type": "application/json", "X-Requested-With": "PandoraAstra" },
-      body: JSON.stringify({ content: text, mode: "balanced" }),
+      body: JSON.stringify({ content: text,
+        mode: $("#guest-mode")?.value || state.chatMode,
+        model: effectiveModelPayload() }),
     });
     if (!resp.ok) {
       const data = await resp.json().catch(() => null);
@@ -5606,10 +6835,26 @@ async function guestSend() {
               `<div class="msg-sources">${notes.map((n) => esc(n)).join("<br>")}</div>`);
           }
         }
+        const respModel = data.model || data.model_id || data.deployment;
+        if (respModel && thinking) {
+          const meta = thinking.parentElement.querySelector(".msg-meta");
+          if (meta) {
+            const provider = providerLabel(data.provider
+                || data.model_provider)
+              || chatModelByValue(respModel)?.provider;
+            meta.textContent = "modelo " + modelLabel(respModel)
+              + (provider ? " · " + provider : "");
+          }
+        }
         if (data.delta) { answer += data.delta; if (thinking) thinking.innerHTML = formatMsgContent(answer); }
         if (data.error) throw new Error(data.error);
       }
       box.scrollTop = box.scrollHeight;
+    }
+    if (!answer.trim()) {
+      throw new Error("O modelo não devolveu texto desta vez. "
+        + "Tente de novo — esta tentativa não contou nas suas "
+        + "mensagens de teste.");
     }
   } catch (err) {
     if (err.name === "AbortError") {
@@ -5627,6 +6872,9 @@ async function guestSend() {
     try { guestPaint(await api("/api/v1/guest/status")); } catch {}
   }
 }
+bindModelSelect("guest-model");
+bindModeSelect("guest-mode");
+refreshModelSelectors();
 $("#guest-send")?.addEventListener("click", guestSend);
 $("#guest-stop")?.addEventListener("click", () => guestAbort?.abort());
 $("#guest-input")?.addEventListener("keydown", (e) => {
@@ -5634,7 +6882,7 @@ $("#guest-input")?.addEventListener("keydown", (e) => {
 });
 
 async function boot() {
-  if (location.pathname === "/verificar-email") {
+  if (routePath() === "/verificar-email") {
     const token = new URLSearchParams(location.search).get("token") || "";
     showOnly("#login-view");
     try {
@@ -5642,9 +6890,9 @@ async function boot() {
         method: "POST", body: JSON.stringify({ token }) });
       toast(r.message || "E-mail verificado. Entre na sua conta.");
     } catch (err) { toast(err.message); }
-    history.replaceState(null, "", "/entrar");
+    history.replaceState(null, "", localizedPath("/entrar"));
   }
-  if (location.pathname === "/confirmar-email") {
+  if (routePath() === "/confirmar-email") {
     const token = new URLSearchParams(location.search).get("token") || "";
     showOnly("#login-view");
     try {
@@ -5652,29 +6900,39 @@ async function boot() {
         method: "POST", body: JSON.stringify({ token }) });
       toast(r.message + " Entre com o novo e-mail.");
     } catch (err) { toast(err.message); }
-    history.replaceState(null, "", "/entrar");
+    history.replaceState(null, "", localizedPath("/entrar"));
   }
   try {
     const me = await api("/api/v1/auth/me");
     state.user = me.user;
     state.workspace = me.workspace;
+    state.modelsChecked = false; // /models exige conta: reler logado
   } catch {
-    const path = location.pathname;
+    const path = routePath();
     if (path === "/termos" || path === "/privacidade") { showLegal(path.slice(1)); return false; }
+    if (path === "/planos") {
+      /* Planos é público (sitemap/manifest): visitante vê preços e
+         cotas; assinar leva ao cadastro (openCheckoutModal). */
+      showOnly(null);
+      $("#shell").classList.add("public-shell");
+      await navigate("plans");
+      return false;
+    }
     if (path === "/cadastro") showOnly("#register-view");
     else if (path === "/recuperar-senha") showOnly("#recovery-view");
     else if (path === "/entrar" || path === "/login") showOnly("#login-view");
-    else { history.replaceState(null, "", "/"); await showGuest(); }
+    else { history.replaceState(null, "", localizedPath("/")); await showGuest(); }
     return false;
   }
-  if (location.pathname === "/termos" || location.pathname === "/privacidade") {
-    showLegal(location.pathname.slice(1)); return true;
+  if (routePath() === "/termos" || routePath() === "/privacidade") {
+    showLegal(routePath().slice(1)); return true;
   }
   showOnly(null);
+  $("#shell").classList.remove("public-shell");
   const navAdmin = $("#nav-admin");
   if (navAdmin) navAdmin.hidden = state.user.role !== "OWNER";
-  if (["/entrar", "/login", "/cadastro", "/recuperar-senha"].includes(location.pathname))
-    history.replaceState(null, "", "/");
+  if (["/entrar", "/login", "/cadastro", "/recuperar-senha"].includes(routePath()))
+    history.replaceState(null, "", localizedPath("/"));
   $("#user-name").textContent = state.user.name;
   $("#user-name").title = state.user.name || "";
   $("#user-plan").textContent = "Plano " + state.user.plan_id +
@@ -5687,9 +6945,9 @@ async function boot() {
   state.provider = await api("/api/v1/providers/status").catch(() => null);
   updateProviderChip();
   refreshNotifBadge();
-  navigate(location.pathname === "/planos" ? "plans"
-    : location.pathname === "/perfil" ? "profile"
-    : location.pathname === "/admin" && state.user.role === "OWNER" ? "admin" : "home");
+  navigate(routePath() === "/planos" ? "plans"
+    : routePath() === "/perfil" ? "profile"
+    : routePath() === "/admin" && state.user.role === "OWNER" ? "admin" : "home");
   return true;
 }
 
@@ -5756,15 +7014,15 @@ $("#reset-form").addEventListener("submit", async (ev) => {
     if (resetResult?.mfa_required) {
       okEl.textContent = resetResult.message;
       okEl.hidden = false;
-      history.replaceState(null, "", "/entrar");
+      history.replaceState(null, "", localizedPath("/entrar"));
       showOnly("#login-view");
       $("#login-mfa-label").hidden = false;
       return;
     }
     okEl.textContent = "Senha redefinida. Entrando…";
     okEl.hidden = false;
-    history.replaceState(null, "", "/"); // tira o token da barra de endereço
-    if (!(await boot())) location.href = "/";
+    history.replaceState(null, "", localizedPath("/")); // tira o token da barra de endereço
+    if (!(await boot())) location.href = localizedPath("/");
   } catch (err) {
     errEl.textContent = err.message;
     errEl.hidden = false;
@@ -5794,11 +7052,15 @@ async function initReset() {
     $("#reset-submit").disabled = true;
   }
 }
-if (location.pathname === "/redefinir-senha") {
+if (routePath() === "/redefinir-senha") {
   initReset();
 } else {
   boot();
 }
+
+document.addEventListener("pandora-lang-change", () => {
+  if (state.view === "plans") navigate("plans");
+});
 
 /* Sino de notificações + PWA (service worker só da casca pública). */
 $("#btn-notifications")?.addEventListener("click", () => navigate("notifications"));
