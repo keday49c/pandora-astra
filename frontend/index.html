@@ -6,6 +6,18 @@
 <meta name="theme-color" content="#080A10">
 <meta name="description" content="Pandora Astra — crie projetos, documentos, sites, jogos e automações com IA.">
 <title>Pandora Astra</title>
+<link rel="canonical" href="https://astra.lamayoai.com/">
+<link rel="alternate" hreflang="pt-BR" href="https://astra.lamayoai.com/">
+<link rel="alternate" hreflang="en" href="https://astra.lamayoai.com/en">
+<link rel="alternate" hreflang="x-default" href="https://astra.lamayoai.com/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Pandora Astra">
+<meta property="og:title" content="Pandora Astra">
+<meta property="og:description" content="Pandora Astra — crie projetos, documentos, sites, jogos e automações com IA.">
+<meta property="og:url" content="https://astra.lamayoai.com/">
+<meta property="og:locale" content="pt_BR">
+<meta property="og:locale:alternate" content="en_US">
+<meta name="twitter:card" content="summary">
 <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="stylesheet" href="/styles.css">
@@ -35,8 +47,8 @@
         <p id="login-ok" class="form-ok" role="status" hidden></p>
         <button id="login-submit" class="btn btn-primary btn-block" type="submit">Entrar</button>
       </form>
-      <p class="muted small">ou</p>
-      <a class="btn btn-block" href="/api/v1/auth/google/start">Continuar com Google</a>
+      <div class="auth-divider" data-google-auth hidden aria-hidden="true"><span>ou</span></div>
+      <a class="btn-google" data-google-auth hidden href="/api/v1/auth/google/start"><svg class="google-g" viewBox="0 0 48 48" aria-hidden="true" focusable="false"><path fill="#FFC107" d="M43.611 20.083H42V20H24v8h11.303c-1.649 4.657-6.08 8-11.303 8-6.627 0-12-5.373-12-12s5.373-12 12-12c3.059 0 5.842 1.154 7.961 3.039l5.657-5.657C34.046 6.053 29.268 4 24 4 12.955 4 4 12.955 4 24s8.955 20 20 20 20-8.955 20-20c0-1.341-.138-2.65-.389-3.917z"/><path fill="#FF3D00" d="M6.306 14.691l6.571 4.819C14.655 15.108 18.961 12 24 12c3.059 0 5.842 1.154 7.961 3.039l5.657-5.657C34.046 6.053 29.268 4 24 4 16.318 4 9.656 8.337 6.306 14.691z"/><path fill="#4CAF50" d="M24 44c5.166 0 9.86-1.977 13.409-5.192l-6.19-5.238C29.211 35.091 26.715 36 24 36c-5.202 0-9.619-3.317-11.283-7.946l-6.522 5.025C9.505 39.556 16.227 44 24 44z"/><path fill="#1976D2" d="M43.611 20.083H42V20H24v8h11.303c-.792 2.237-2.231 4.166-4.087 5.571l6.193 5.236C36.971 39.205 44 34 44 24c0-1.341-.138-2.65-.389-3.917z"/></svg><span>Continuar com Google</span></a>
       <p class="muted small">Ainda não tem conta? <a href="/cadastro">Cadastre-se</a></p>
       <p class="muted small"><a href="/recuperar-senha">Esqueci minha senha</a></p>
       <p class="muted small">Suporte: <a href="mailto:usaesuporte@gmail.com">usaesuporte@gmail.com</a> · <a href="/termos">Termos</a> · <a href="/privacidade">Privacidade</a> · <a href="/baixar">Baixar para Windows</a></p>
@@ -82,9 +94,9 @@
         <p id="register-ok" class="form-ok" role="status" hidden></p>
         <button id="register-submit" class="btn btn-primary btn-block" type="submit">Criar conta</button>
       </form>
-      <p class="muted small">ou</p>
-      <a class="btn btn-block" href="/api/v1/auth/google/start">Criar conta com Google</a>
-      <p class="muted small">Ao continuar com Google, você aceita os <a href="/termos">Termos</a> e a <a href="/privacidade">Privacidade</a>.</p>
+      <div class="auth-divider" data-google-auth hidden aria-hidden="true"><span>ou</span></div>
+      <a class="btn-google" data-google-auth hidden href="/api/v1/auth/google/start"><svg class="google-g" viewBox="0 0 48 48" aria-hidden="true" focusable="false"><path fill="#FFC107" d="M43.611 20.083H42V20H24v8h11.303c-1.649 4.657-6.08 8-11.303 8-6.627 0-12-5.373-12-12s5.373-12 12-12c3.059 0 5.842 1.154 7.961 3.039l5.657-5.657C34.046 6.053 29.268 4 24 4 12.955 4 4 12.955 4 24s8.955 20 20 20 20-8.955 20-20c0-1.341-.138-2.65-.389-3.917z"/><path fill="#FF3D00" d="M6.306 14.691l6.571 4.819C14.655 15.108 18.961 12 24 12c3.059 0 5.842 1.154 7.961 3.039l5.657-5.657C34.046 6.053 29.268 4 24 4 16.318 4 9.656 8.337 6.306 14.691z"/><path fill="#4CAF50" d="M24 44c5.166 0 9.86-1.977 13.409-5.192l-6.19-5.238C29.211 35.091 26.715 36 24 36c-5.202 0-9.619-3.317-11.283-7.946l-6.522 5.025C9.505 39.556 16.227 44 24 44z"/><path fill="#1976D2" d="M43.611 20.083H42V20H24v8h11.303c-.792 2.237-2.231 4.166-4.087 5.571l6.193 5.236C36.971 39.205 44 34 44 24c0-1.341-.138-2.65-.389-3.917z"/></svg><span>Criar conta com Google</span></a>
+      <p class="muted small" data-google-auth hidden>Ao continuar com Google, você aceita os <a href="/termos">Termos</a> e a <a href="/privacidade">Privacidade</a>.</p>
       <p class="muted small">Já tem conta? <a href="/entrar">Entrar</a></p>
       <p class="muted small">Suporte: <a href="mailto:usaesuporte@gmail.com">usaesuporte@gmail.com</a></p>
     </div>
@@ -149,16 +161,22 @@
       <section class="hero">
         <img src="/assets/logo.svg" alt="">
         <h1>O que vamos criar hoje?</h1>
-        <p class="muted">Teste agora, sem cadastro: você tem 5 mensagens gratuitas
-          para conhecer a Pandora Astra. Para projetos, arquivos, jogos e
-          downloads, crie sua conta grátis.</p>
+        <p class="muted">Teste agora, sem cadastro: amostra do potencial com
+          qualidade real dos modelos ativos do seletor — GPT-6.3 Astra é a
+          base; Grok 4.7 e Claude Opus 5.6 respondem quando a ativação for
+          concluída (o estado real aparece no seletor, sem promessa de
+          data). São 5 mensagens gratuitas, inclusive nos modos avançados.
+          O limite é de quantidade, não de qualidade.
+          Para projetos, arquivos, jogos e downloads, crie sua conta grátis;
+          para produzir em volume, assine um plano.</p>
       </section>
       <div class="messages guest-messages" id="guest-messages"></div>
       <div id="guest-limit-box" class="banner guest-limit" hidden>
         <strong>Você aproveitou suas 5 mensagens de teste.</strong>
         <p>Faça seu cadastro grátis para continuar criando — sua conversa
-          vem junto com você. No plano Free você ganha 5 mensagens por dia,
-          projetos e todos os estúdios.</p>
+          vem junto com você. No plano Free você continua provando a
+          qualidade real: 5 mensagens por dia, 1 projeto, 20 MB e amostras
+          de imagem, vídeo, voz e música. Volume é nos planos pagos.</p>
         <p class="row-actions">
           <a class="btn btn-primary" href="/cadastro">Criar conta grátis</a>
           <a class="btn" href="/entrar">Já tenho conta · Entrar</a>
@@ -166,13 +184,28 @@
       </div>
       <div class="composer guest-composer">
         <textarea id="guest-input" rows="2" maxlength="4000"
-          placeholder="Descreva o que você quer criar..."></textarea>
+          placeholder="Descreva o que você quer criar..."></textarea><p class="muted small">Visitante: para anexar arquivo ou foto, crie uma conta gratuita.</p>
         <div class="composer-bar">
-          <span class="muted small">Modo visitante · até Balanced</span>
+          <label class="muted small model-field">Modelo
+            <select id="guest-model" class="model-select" aria-label="Modelo de IA do chat">
+              <option value="gpt-6.3" selected>GPT-6.3 Astra (base)</option>
+              <option value="grok-4.7" disabled>Grok 4.7 — ativação pendente</option>
+              <option value="claude-opus-5.6" disabled>Claude Opus 5.6 — ativação pendente</option>
+            </select></label>
+          <label class="muted small">Modo visitante · qualidade real
+            <select id="guest-mode" class="mode-select" aria-label="Modo de resposta">
+              <option value="balanced" selected>Balanced</option>
+              <option value="pro">Pro</option>
+              <option value="ultra">Ultra</option>
+              <option value="auto">Auto</option>
+              <option value="flash">Flash</option>
+              <option value="economy">Economy</option>
+            </select></label>
           <span class="spacer"></span>
           <button id="guest-stop" class="btn btn-sm" type="button" hidden
             aria-label="Parar a geração da resposta">■ Parar</button>
           <button id="guest-send" class="btn btn-primary" type="button">Enviar</button>
+          <span class="muted small model-hint" data-model-hint></span>
         </div>
       </div>
       <p class="muted small guest-foot">Ao usar o modo visitante você concorda com os
@@ -192,7 +225,7 @@
       <div class="sidebar-head">
         <img src="/assets/logo.svg" alt="" class="logo-img">
         <span class="brand">Pandora <strong>Astra</strong></span>
-        <button id="sidebar-toggle" class="icon-btn" type="button" aria-label="Recolher menu">‹</button>
+        <button id="sidebar-toggle" class="icon-btn sidebar-toggle" type="button" aria-label="Recolher menu" aria-controls="sidebar" aria-expanded="true" title="Recolher menu"><span aria-hidden="true">‹</span></button>
       </div>
       <button id="btn-new-chat" class="btn btn-primary btn-block nav-label" type="button">+ Nova conversa</button>
       <nav class="sidebar-nav" aria-label="Navegação principal">
@@ -204,6 +237,7 @@
         <button class="nav-item" data-view="projects" type="button"><span class="nav-icon">▦</span><span class="nav-label">Projetos</span></button>
         <button class="nav-item" data-view="artifacts" type="button"><span class="nav-icon">✦</span><span class="nav-label">Artefatos</span></button>
         <button class="nav-item" data-view="studios" type="button"><span class="nav-icon">✧</span><span class="nav-label">Estúdios</span></button>
+        <a class="nav-item" href="/gameverse" title="Astra GameVerse: Breaking News, Wanted AI e Gamer DNA"><span class="nav-icon" aria-hidden="true">🎮</span><span class="nav-label">GameVerse</span></a>
         <button class="nav-item" data-view="marketplace" type="button"><span class="nav-icon">◈</span><span class="nav-label">Marketplace</span></button>
         <button class="nav-item" data-view="notifications" type="button"><span class="nav-icon">🔔</span><span class="nav-label">Notificações</span><span class="notif-badge" hidden>0</span></button>
         <button class="nav-item" data-view="tasks" type="button"><span class="nav-icon">☰</span><span class="nav-label">Tarefas</span></button>
@@ -228,7 +262,7 @@
 
     <div class="main-col">
       <header class="topbar">
-        <button id="mobile-menu" class="icon-btn only-mobile" type="button" aria-label="Abrir menu">☰</button>
+        <button id="mobile-menu" class="icon-btn only-mobile" type="button" aria-label="Abrir menu" aria-controls="sidebar" aria-expanded="false" title="Abrir menu">☰</button>
         <div class="search-box">
           <input id="global-search" type="search" placeholder="Buscar projetos e conversas…" aria-label="Busca global">
           <div id="search-results" class="search-results" hidden></div>
@@ -264,7 +298,9 @@
 
   <div id="toast" class="toast" role="status" hidden></div>
 </div>
+<script src="/i18n.js"></script>
 <script src="/app.js"></script>
+<script src="/legal-en.js"></script>
 <script src="/openhands.js"></script>
 <script src="/voice-mode.js"></script>
 <script src="/assets/command-palette.js"></script>
