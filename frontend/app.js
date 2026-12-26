@@ -825,7 +825,7 @@ $("#bottom-create").addEventListener("click", () => navigate("home"));
 ["#nav-game3d", "#bottom-game3d"].forEach((sel) =>
   $(sel)?.addEventListener("click", () => {
     $("#sidebar").classList.remove("open");
-    startService("game3d").catch((e) => toast(e.message));
+    serviceDescriptionModal("game3d");
   }));
 
 async function newConversation(firstMessage) {
@@ -1009,14 +1009,35 @@ async function waitBuilderJob(job) {
     if (!closed) backdrop.remove();
   }
 }
+const servicesInFlight = new Set();
+function serviceDescriptionModal(serviceId) {
+  const svc = SERVICE_CONFIG[serviceId];
+  openModal(svc.label, `<label class="field">Descreva o que você quer
+    <textarea name="description" rows="4" required maxlength="4000"
+      placeholder="${esc(svc.prompt)}"></textarea></label>`,
+    async (form) => {
+      const description = String(form.get("description") || "").trim();
+      if (!description) throw new Error("Descreva o que você quer criar.");
+      await startService(serviceId, { description });
+    }, "Criar agora");
+}
 async function startService(serviceId, { description = "" } = {}) {
+  if (servicesInFlight.has(serviceId)) return null;
+  if (SERVICE_CONFIG[serviceId]?.endpoint && !description.trim()) {
+    serviceDescriptionModal(serviceId); return null;
+  }
+  servicesInFlight.add(serviceId);
+  try { return await startServiceInner(serviceId, { description }); }
+  finally { servicesInFlight.delete(serviceId); }
+}
+async function startServiceInner(serviceId, { description = "" } = {}) {
   const svc = SERVICE_CONFIG[serviceId];
   if (!svc) throw new Error("Serviço desconhecido: " + serviceId);
   if (svc.endpoint) {
     const queued = await api(svc.endpoint, {
       method: "POST",
       body: JSON.stringify({ kind: svc.kind || serviceId,
-        prompt: (description || "").trim() || svc.prompt }),
+        prompt: svc.prompt + description.trim() }),
     });
     const result = queued?.poll_url
       ? await waitBuilderJob(queued) : queued;
@@ -1126,6 +1147,11 @@ async function renderHome() {
           ${modelSelectHtml("home-model")}
           ${modeSelectHtml("home-mode")}
           <span class="spacer"></span>
+          <label class="btn btn-sm" title="Anexar arquivo">📎 Anexar
+            <input id="home-attach" type="file" multiple hidden></label>
+          <label class="btn btn-sm" title="Tirar foto">📷 Câmera
+            <input id="home-camera" type="file" hidden accept="image/*" capture="environment"></label>
+          <span id="home-attach-note" class="muted small"></span>
           <button id="home-send" class="btn btn-primary" type="button">Enviar</button>
           <span class="muted small model-hint" data-model-hint>${modelHintHtml()}</span>
         </div>
@@ -1280,9 +1306,23 @@ async function renderHome() {
       </button>`).join("")}</div>`
       : `<div class="empty">Nenhuma conversa ainda. Descreva uma ideia no campo acima.</div>`}`;
 
-  const send = () => {
+  const pendingFiles = [];
+  const queueFiles = (files) => { pendingFiles.push(...files);
+    $("#home-attach-note").textContent =
+      pendingFiles.length + " anexo(s) a enviar"; };
+  $("#home-attach")?.addEventListener("change", (e) => queueFiles([...e.target.files]));
+  $("#home-camera")?.addEventListener("change", (e) => queueFiles([...e.target.files]));
+  const send = async () => {
     const text = $("#home-composer").value.trim();
-    if (text) newConversation(text).catch((e) => toast(e.message));
+    if (!text && !pendingFiles.length) return;
+    try {
+      const { conversation } = await api("/api/v1/conversations", {
+        method: "POST", body: JSON.stringify({ title: "Nova conversa",
+          mode: state.chatMode, model: effectiveModelPayload() }) });
+      await navigate("chat", { conversationId: conversation.id });
+      for (const file of pendingFiles) await uploadAttachment(file);
+      if (text) await sendChatMessage(text);
+    } catch (e) { toast(e.message); }
   };
   $("#home-send").addEventListener("click", send);
   $("#home-composer").addEventListener("keydown", (e) => {
@@ -1303,7 +1343,7 @@ async function renderHome() {
     b.addEventListener("click", () => {
       const id = b.dataset.service;
       if (id === "code") { navigate("code"); return; }
-      startService(id).catch((e) => toast(e.message));
+      serviceDescriptionModal(id);
     }));
   document.querySelector("[data-openhands]")?.addEventListener("click", () =>
     navigate("openhands"));
@@ -1564,6 +1604,8 @@ async function renderChat() {
             <input id="attach-input" type="file" multiple hidden
               accept=".txt,.md,.json,.csv,.log,.png,.jpg,.jpeg,.gif,.webp,.mp3,.wav,.ogg,.m4a,.pdf">
           </label>
+          <label class="btn btn-sm" tabindex="0" role="button" title="Tirar foto">📷 Câmera
+            <input id="camera-input" type="file" hidden accept="image/*" capture="environment"></label>
           <button id="chat-dictate" class="btn btn-sm" type="button"
             aria-pressed="false" title="Ditar por voz (reconhecimento do navegador)">🎙 Ditar</button>
           ${modelSelectHtml("chat-model")}
@@ -1608,6 +1650,10 @@ async function renderChat() {
   $("#chat-send").addEventListener("click", submit);
   $("#chat-input").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); }
+  });
+  $("#camera-input")?.addEventListener("change", async (e) => {
+    const file = e.target.files[0]; e.target.value = "";
+    if (file) await uploadAttachment(file);
   });
   $("#attach-input").addEventListener("change", async (e) => {
     const files = [...e.target.files];
@@ -2402,6 +2448,8 @@ const ARTIFACT_TYPES = [
   { id: "document", label: "Documento" }, { id: "text", label: "Texto" },
   { id: "markdown", label: "Markdown" }, { id: "code", label: "Código" },
   { id: "html", label: "HTML" }, { id: "data", label: "Dados (JSON)" },
+  { id: "image", label: "Imagem" }, { id: "audio", label: "Áudio" },
+  { id: "video", label: "Vídeo" }, { id: "music", label: "Música" },
   { id: "other", label: "Outro" },
 ];
 function artifactName(a) { return a.name || a.title || "Artefato sem nome"; }
@@ -2577,6 +2625,12 @@ async function renderArtifact() {
         <button class="btn btn-danger btn-sm" id="del-artifact" type="button">Excluir</button>
       </span>
     </div>
+    ${["audio","music"].includes(artifactType(artifact))
+      ? `<audio controls src="${API}/media/download/${artifact.id}?inline=1" style="width:100%"></audio>`
+      : artifactType(artifact)==="video"
+      ? `<video controls src="${API}/media/download/${artifact.id}?inline=1" style="max-width:100%"></video>`
+      : artifactType(artifact)==="image"
+      ? `<img src="${API}/media/download/${artifact.id}?inline=1" alt="${esc(artifactName(artifact))}" style="max-width:100%">` : ""}
     <div class="artifact-editor">
       <div class="artifact-meta">
         <span class="badge" id="artifact-version">versão ${esc(artifactVersion(artifact))}</span>
@@ -2662,7 +2716,9 @@ async function renderProjects() {
 
 async function renderProject() {
   const { project, files } = await api(`/api/v1/projects/${state.projectId}`);
-  if (!files.some((f) => f.id === state.fileId)) state.fileId = files[0]?.id ?? null;
+  if (!files.some((f) => f.id === state.fileId))
+    state.fileId = (files.find((f) => /(^|\/)index\.html?$/i.test(f.path))
+      || files[0])?.id ?? null;
   $("#content").innerHTML = `
     <div class="page-head">
       <button class="btn btn-ghost" id="back-projects" type="button">← Projetos</button>
@@ -2857,6 +2913,7 @@ async function renderEditor(projectId, fileId) {
         previewBox.scrollIntoView({ behavior: "smooth", block: "nearest" });
       };
       $("#preview-file")?.addEventListener("click", showPreview);
+      if (/(^|\/)index\.html?$/i.test(file.path)) showPreview();
       $("#preview-refresh").addEventListener("click", showPreview);
       $("#preview-full").addEventListener("click", () =>
         $("#preview-frame").requestFullscreen?.().catch(() => {}));
@@ -4790,9 +4847,10 @@ async function renderMarketplace() {
       busyBtn(btn, async () => {
         await api(`${API}/extensions/marketplace/${encodeURIComponent(removeSlug)}`,
           { method: "DELETE" });
-        replaceItem({ ...item, installed: false, enabled: false,
-          installation_id: null, installed_version: null, update_available: false });
-        quota.used = Math.max(0, quota.used - 1); quota.remaining += 1;
+        const fresh = await api(`${API}/extensions/marketplace/catalog`);
+        items = fresh.items || items; quota = fresh.quota || quota;
+        filters.onlyInstalled = true;
+        const cb = $("#market-installed"); if (cb) cb.checked = true;
         toast(`${item.name} removido.`);
         draw();
       });
@@ -5061,6 +5119,7 @@ async function renderStudios() {
           <input id="research-query" maxlength="300"
             placeholder="Ex.: contrato, orçamento, jogo 3D…"></label>
         <button class="btn btn-primary" id="research-run" type="button">Pesquisar e gerar relatório</button>
+        ${caps.research?.web?.configured ? `<button class="btn" id="research-web" type="button">Pesquisa web</button>` : ""}
         <div id="research-result" class="studio-result"></div>
       </section>
 
@@ -5196,13 +5255,14 @@ async function renderStudios() {
         <h3>IA local</h3>
         <p class="muted small">Conecte um servidor de IA seu (Ollama/LM
           Studio, API compatível). A chave, se houver, vai só na requisição
-          e nunca é guardada.</p>
+          e nunca é guardada. Atenção: localhost aponta para o servidor
+          da Astra, não para o seu PC; para o seu PC use o IP da rede.</p>
         <label class="field">Nome
-          <input id="lai-name" maxlength="80" placeholder="Meu Ollama"></label>
+          <input id="lai-name" maxlength="80" placeholder="Ex.: Meu Ollama" autocomplete="off"></label>
         <label class="field">Endereço base
-          <input id="lai-url" maxlength="300" placeholder="http://localhost:11434/v1"></label>
+          <input id="lai-url" maxlength="300" placeholder="Ex.: http://192.168.0.10:11434/v1" type="url" autocomplete="off"></label>
         <label class="field">Modelo padrão
-          <input id="lai-model" maxlength="200" placeholder="llama3.1"></label>
+          <input id="lai-model" maxlength="200" placeholder="Ex.: llama3.1" autocomplete="off"></label>
         <button class="btn btn-primary" id="lai-create" type="button">Cadastrar endpoint</button>
         <div id="lai-list" class="studio-result"></div>
         <label class="field">Conversar com o endpoint ativo
@@ -5540,6 +5600,15 @@ async function renderStudios() {
       navigate("artifact", { artifactId: data.artifact.id }));
   }));
 
+  $("#research-web")?.addEventListener("click", (e) => busy(e.target, async () => {
+    const query = $("#research-query").value.trim();
+    if (query.length < 2) throw new Error("Escreva o que pesquisar.");
+    const data = await api(`${API}/research/web-search`, {
+      method: "POST", body: JSON.stringify({ query }) });
+    $("#research-result").innerHTML = (data.results || []).map((r) =>
+      `<p><a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a><br>${esc(r.snippet || "")}</p>`).join("")
+      || "<p>Nenhum resultado.</p>";
+  }));
   /* ---------- Editor visual de Flow (arrastar e conectar) ----------
      Nós reais do backend: ai_prompt, document, automation,
      condition_contains, wait. Conexões (edges) definem a ordem de
@@ -6388,6 +6457,10 @@ async function renderStudios() {
     $("#lai-chat-result").innerHTML = `<pre class="studio-pre">${esc(String(reply).slice(0, 4000))}</pre>`;
   }));
   $("#lai-create").addEventListener("click", (e) => busy(e.target, async () => {
+    for (const id of ["lai-name","lai-url","lai-model"]) {
+      if (!$("#"+id).value.trim()) { $("#"+id).focus();
+        throw new Error("Preencha nome, endereço e modelo."); }
+    }
     await api(`${API}/local-ai/endpoints`, {
       method: "POST",
       body: JSON.stringify({
@@ -6398,6 +6471,7 @@ async function renderStudios() {
       }),
     });
     toast("Endpoint local cadastrado.");
+    ["lai-name","lai-url","lai-model"].forEach((id) => $("#"+id).value = "");
     loadLocalAi();
   }));
 
