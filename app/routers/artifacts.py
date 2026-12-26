@@ -9,11 +9,12 @@ import html as html_lib
 import re
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import Response
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
 from .. import db
-from ..deps import current_user, workspace_of
+from ..deps import current_user, get_settings, workspace_of
+from ..services.media import resolve_storage_path
 from ..security import now_iso
 from ..services.quotas import QuotaExceeded, check_storage_quota
 
@@ -22,7 +23,8 @@ router = APIRouter(prefix="/api/v1/artifacts", tags=["artifacts"])
 # Extensão sugerida no download quando o nome não tem uma.
 _TYPE_EXTENSIONS = {
     "document": "md", "markdown": "md", "text": "txt", "code": "txt",
-    "html": "html", "data": "json", "image": "png",
+    "html": "html", "data": "json", "image": "png", "audio": "wav",
+    "video": "mp4", "music": "wav",
 }
 
 
@@ -75,7 +77,12 @@ def _artifact_dict(artifact, *, with_content: bool = True) -> dict:
         "type": artifact["type"],
         "name": artifact["name"],
         "version": artifact["version"],
-        "size_bytes": len(content.encode("utf-8")),
+        "size_bytes": max(int(artifact["size_bytes"] or 0),
+                          len(content.encode("utf-8"))),
+        "download_url": (f"/api/v1/artifacts/{artifact['id']}/download"
+                         if artifact["storage_path"] else None),
+        "media_url": (f"/api/v1/media/download/{artifact['id']}?inline=1"
+                      if artifact["storage_path"] else None),
         "created_at": artifact["created_at"],
         "updated_at": artifact["updated_at"],
     }
@@ -173,12 +180,19 @@ def update_artifact(artifact_id: int, payload: ArtifactUpdate, request: Request)
 
 @router.delete("/{artifact_id}")
 def delete_artifact(artifact_id: int, request: Request):
-    user, _ = _own_artifact(request, artifact_id)
+    user, artifact = _own_artifact(request, artifact_id)
+    storage_path = artifact["storage_path"]
     db.execute("DELETE FROM artifact_versions WHERE artifact_id = ?", (artifact_id,))
     db.execute(
         "DELETE FROM artifacts WHERE id = ? AND owner_id = ?",
         (artifact_id, user["id"]),
     )
+    if storage_path and not db.query_one(
+            "SELECT id FROM artifacts WHERE storage_path = ?",
+            (storage_path,)):
+        path = resolve_storage_path(get_settings(request), storage_path)
+        if path:
+            path.unlink(missing_ok=True)
     return {"ok": True}
 
 
@@ -186,7 +200,8 @@ def delete_artifact(artifact_id: int, request: Request):
 def duplicate_artifact(artifact_id: int, request: Request):
     user, artifact = _own_artifact(request, artifact_id)
     try:
-        check_storage_quota(user, len((artifact["content"] or "").encode("utf-8")))
+        check_storage_quota(user, 0 if artifact["storage_path"] else
+                            len((artifact["content"] or "").encode("utf-8")))
     except QuotaExceeded as exc:
         raise HTTPException(status_code=429, detail=exc.message) from exc
     now = now_iso()
@@ -199,6 +214,10 @@ def duplicate_artifact(artifact_id: int, request: Request):
          artifact["conversation_id"], artifact["type"],
          f"{artifact['name']} (cópia)", artifact["content"], now, now),
     )
+    if artifact["storage_path"]:
+        db.execute("UPDATE artifacts SET storage_path = ?, size_bytes = ?"
+                   " WHERE id = ?", (artifact["storage_path"],
+                                     artifact["size_bytes"], new_id))
     copy = db.query_one("SELECT * FROM artifacts WHERE id = ?", (new_id,))
     return {"artifact": _artifact_dict(copy)}
 
@@ -221,6 +240,13 @@ def download_artifact(artifact_id: int, request: Request):
     if "." not in name:
         name = f"{name}.{_TYPE_EXTENSIONS.get(artifact['type'], 'txt')}"
     safe_name = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-") or "artefato.txt"
+    if artifact["storage_path"]:
+        path = resolve_storage_path(get_settings(request),
+                                    artifact["storage_path"])
+        if path is None:
+            raise HTTPException(status_code=404,
+                                detail="Arquivo do artefato não encontrado.")
+        return FileResponse(path, filename=safe_name)
     media_type = "text/html" if artifact["type"] == "html" else "text/plain"
     return Response(
         content=(artifact["content"] or "").encode("utf-8"),
