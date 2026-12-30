@@ -56,6 +56,8 @@ Integrações opcionais (deployment de imagem, busca web, Google OAuth, Mercado 
 
 ## Executável / instalador Windows
 
+> **Status:** ainda não há instalador pronto para baixar — nenhuma Release foi publicada. A primeira release será publicada aqui após o primeiro build (a fábrica abaixo já está pronta; você também pode gerar no seu Windows com o script). Até lá, rode a partir do código-fonte como mostrado acima.
+
 A fábrica completa está em `infrastructure/windows/`:
 
 - `pandora-astra.spec` — spec do PyInstaller (onedir, empacota `frontend/`, entrada `desktop_launcher.py`)
