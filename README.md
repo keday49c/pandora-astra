@@ -20,7 +20,7 @@ Created by **David Ferreira Magalhães** (Brazil). This repository is a portfoli
 - **Creation modules** — routers/services/workers for images, voice, music, design, office documents, research, automations, flow editor, 3D studio and more (`app/routers/`, `app/services/`, `app/image_worker.py`, `app/voice_worker.py`).
 - **Plans, quotas & billing scaffolding** — per-user/per-plan quotas enforced in the backend with a usage ledger; Mercado Pago / Stripe adapters exist but only act when environment + approved prices are configured.
 - **Operations built in** — `/health/live`, `/health/ready`, OpenAPI at `/docs`, sanitized JSON logs, observability metrics, a resource "governor" with adaptive queues, and external alerts.
-- **Tests** — 43 test files under `tests/`, including executable/installer tests.
+- **Tests** — 41 test files under `tests/` (43 files total), including executable/installer tests.
 
 ## Run it in one command (local shell, no key needed)
 
@@ -75,7 +75,7 @@ A GitHub Actions workflow (`.github/workflows/build-windows.yml`, `windows-lates
 app/
   main.py            FastAPI app, health endpoints, version
   config.py db.py security.py deps.py
-  routers/           31 API routers (auth, conversations, projects, images,
+  routers/           30 API routers (auth, conversations, projects, images,
                      voice/media, billing, admin, builder, flow, studio3d, …)
   services/          business logic (ai, quotas, billing, governor,
                      observability, quality/secret-scanning, …)
@@ -83,7 +83,7 @@ app/
 frontend/            own HTML/CSS/JS PWA (service worker, i18n, voice mode,
                      canvas editor, 3D studio, download page)
 infrastructure/windows/  PyInstaller + Inno Setup desktop build
-tests/               43 test files
+tests/               41 test files
 ```
 
 ## Stack
