@@ -20,7 +20,7 @@ Criado por **David Ferreira Magalhães** (Brasil). Este repositório é portfól
 - **Módulos de criação** — routers/services/workers de imagem, voz, música, design, documentos office, pesquisa, automações, editor de fluxo, estúdio 3D e mais (`app/routers/`, `app/services/`, `app/image_worker.py`, `app/voice_worker.py`).
 - **Planos, cotas e base de cobrança** — cotas por usuário/plano aplicadas no backend com ledger de consumo; adaptadores Mercado Pago / Stripe existem, mas só agem com ambiente + preços aprovados configurados.
 - **Operação embutida** — `/health/live`, `/health/ready`, OpenAPI em `/docs`, logs JSON sanitizados, métricas de observabilidade, "governor" de recursos com filas adaptativas e alertas externos.
-- **Testes** — 43 arquivos em `tests/`, incluindo testes de executável/instalador.
+- **Testes** — 41 arquivos de teste em `tests/` (43 arquivos no total), incluindo testes de executável/instalador.
 
 ## Rode com um comando (casca local, sem chave)
 
@@ -75,7 +75,7 @@ Um workflow do GitHub Actions (`.github/workflows/build-windows.yml`, `windows-l
 app/
   main.py            app FastAPI, endpoints de saúde, versão
   config.py db.py security.py deps.py
-  routers/           31 routers de API (auth, conversas, projetos, imagens,
+  routers/           30 routers de API (auth, conversas, projetos, imagens,
                      voz/mídia, billing, admin, builder, flow, studio3d, …)
   services/          lógica de negócio (ai, quotas, billing, governor,
                      observability, quality/scanner de segredos, …)
@@ -83,7 +83,7 @@ app/
 frontend/            PWA próprio HTML/CSS/JS (service worker, i18n, modo voz,
                      editor canvas, estúdio 3D, página de download)
 infrastructure/windows/  build desktop PyInstaller + Inno Setup
-tests/               43 arquivos de teste
+tests/               41 arquivos de teste
 ```
 
 ## Stack
