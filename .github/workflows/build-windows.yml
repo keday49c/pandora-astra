@@ -1,0 +1,108 @@
+# Pandora Astra - Windows installer build (PyInstaller + Inno Setup).
+#
+# Manual dispatch or v* tag. Builds via the existing reproducible script
+# infrastructure/windows/build-installer.ps1 (smoke test included), computes
+# SHA-256 (the script already emits <artifact>.sha256 + release-manifest.json)
+# and, on tags, publishes a GitHub Release with the installer.
+#
+# Prepared 2026-12-30 for portfolio homologation. NOT dispatched yet:
+# GitHub Actions minutes for the account are exhausted until 2027-01-01.
+name: Build Windows installer
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version override (empty = VERSION from app/main.py)"
+        required: false
+        default: ""
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Inno Setup 6
+        shell: pwsh
+        run: choco install innosetup --no-progress -y
+
+      - name: Resolve version
+        id: version
+        shell: pwsh
+        run: |
+          $v = "${{ inputs.version }}"
+          if (-not $v -and "${{ github.ref_type }}" -eq "tag") {
+            $v = "${{ github.ref_name }}".TrimStart("v")
+          }
+          "version=$v" >> $env:GITHUB_OUTPUT
+          Write-Host "Version override: '$v' (empty = app/main.py VERSION)"
+
+      - name: Build installer (PyInstaller + Inno Setup + smoke test)
+        shell: pwsh
+        run: |
+          $python = (Get-Command python).Source
+          if ("${{ steps.version.outputs.version }}") {
+            .\infrastructure\windows\build-installer.ps1 -Version "${{ steps.version.outputs.version }}" -Python $python
+          } else {
+            .\infrastructure\windows\build-installer.ps1 -Python $python
+          }
+
+      - name: Verify SHA-256 and list artifacts
+        shell: pwsh
+        run: |
+          Get-ChildItem dist\windows -File | Format-Table Name, Length
+          $artifact = Get-ChildItem dist\windows\PandoraAstra-Setup-*.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $artifact) { $artifact = Get-ChildItem dist\windows\PandoraAstra-*-windows.zip | Select-Object -First 1 }
+          if (-not $artifact) { throw "No installer artifact produced in dist\windows" }
+          $hash = (Get-FileHash $artifact.FullName -Algorithm SHA256).Hash.ToLower()
+          Write-Host "Artifact: $($artifact.Name)"
+          Write-Host "SHA-256:  $hash"
+          $recorded = (Get-Content "$($artifact.FullName).sha256" -Raw).Split(" ")[0].Trim().ToLower()
+          if ($hash -ne $recorded) { throw "SHA-256 mismatch: computed $hash vs recorded $recorded" }
+          "ARTIFACT=$($artifact.FullName)" >> $env:GITHUB_ENV
+          "SHA256=$hash" >> $env:GITHUB_ENV
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pandora-astra-windows
+          path: |
+            dist/windows/PandoraAstra-Setup-*.exe
+            dist/windows/PandoraAstra-*-windows.zip
+            dist/windows/*.sha256
+            dist/windows/release-manifest.json
+          if-no-files-found: error
+
+      - name: Publish GitHub Release (tags only)
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Pandora Astra ${{ github.ref_name }}
+          generate_release_notes: true
+          body: |
+            Windows installer for Pandora Astra, built by GitHub Actions
+            (PyInstaller + Inno Setup, smoke-tested on /health/live).
+
+            - SHA-256: `${{ env.SHA256 }}`
+            - Not code-signed: Windows SmartScreen may warn on first run.
+              Verify the SHA-256 above before installing.
+            - The app shell runs with no key; AI chat needs your own
+              Azure OpenAI endpoint/deployment/key (see README).
+          files: |
+            dist/windows/PandoraAstra-Setup-*.exe
+            dist/windows/PandoraAstra-*-windows.zip
+            dist/windows/*.sha256
+            dist/windows/release-manifest.json
