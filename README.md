@@ -81,7 +81,7 @@ It is a light **client app** built with [Tauri 2](https://tauri.app) (`src-tauri
 Honest state, platform by platform:
 
 - **Linux — built and proven.** The release binary (4.9 MB) was compiled and opened on a real Linux machine on 2026-12-27, showing the full visitor home from the local package.
-- **Windows, macOS (Intel + Apple Silicon) and Android — build pipeline ready, no installer published yet.** The workflow `.github/workflows/build-app.yml` builds them on GitHub Actions (manual dispatch or `app-v*` tags) and uploads the installers as CI artifacts. There is no ready-to-download installer in Releases yet.
+- **Windows, macOS (Intel + Apple Silicon) and Android — build pipeline ready, no installer published yet.** A GitHub Actions workflow (`build-app.yml`, manual dispatch or `app-v*` tags) is prepared to build them and upload the installers as CI artifacts; adding that workflow file to `.github/workflows/` is still pending, so no CI installer has been generated yet, and there is no ready-to-download installer in Releases.
 - **iOS — pending.** It needs an Apple Developer account (US$ 99/year); the same codebase targets it later.
 - **Windows SmartScreen:** the app is not code-signed, so Windows may warn on first run.
 

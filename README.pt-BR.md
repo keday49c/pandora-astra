@@ -81,7 +81,7 @@ O app multiplataforma mora **neste mesmo repositório** — mesmo link, sem proj
 Estado honesto, plataforma por plataforma:
 
 - **Linux — compilado e provado.** O binário de release (4,9 MB) foi compilado e aberto numa máquina Linux real em 27/12/2026, exibindo a home de visitante completa a partir do pacote local.
-- **Windows, macOS (Intel + Apple Silicon) e Android — pipeline de build pronto, nenhum instalador publicado ainda.** O workflow `.github/workflows/build-app.yml` gera os instaladores no GitHub Actions (disparo manual ou tags `app-v*`) e sobe como artefatos de CI. Ainda não há instalador pronto para baixar em Releases.
+- **Windows, macOS (Intel + Apple Silicon) e Android — pipeline de build pronto, nenhum instalador publicado ainda.** Um workflow do GitHub Actions (`build-app.yml`, disparo manual ou tags `app-v*`) está preparado para gerar os instaladores e subir como artefatos de CI; adicionar esse arquivo em `.github/workflows/` ainda está pendente, então nenhum instalador de CI foi gerado ainda, e não há instalador pronto para baixar em Releases.
 - **iOS — pendente.** Exige conta Apple Developer (US$ 99/ano); o mesmo código mira nele depois.
 - **SmartScreen do Windows:** o app não tem assinatura de código, então o Windows pode avisar na primeira abertura.
 
