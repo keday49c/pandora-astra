@@ -1,117 +1,99 @@
+[English](README.md) · [Português (Brasil)](README.pt-BR.md)
+
+<p align="center"><img src="frontend/assets/logo.svg" alt="Pandora Astra logo" width="96"></p>
+
 # Pandora Astra
 
-Plataforma de criação com IA do David — fatia vertical **v0.1 (Foundation) + v0.2 (Intelligence)**,
-conforme o plano `PLANO-PANDORA-ASTRA-20261223.txt` (seções 06–08, 25–26, 63–64, 67, 76, 82–84).
+**A self-hosted AI creation platform you can run on your own machine — chat, projects, documents, media and automation in one FastAPI + PWA codebase, with a ready-made Windows desktop build pipeline.**
 
-Projeto **separado** de Gaia/Shezeni: interface, dados e chaves próprios. **No ar em
-https://astra.lamayoai.com** desde 2026-12-23 (VM Azure `vm-a10-david`,
-`F:\PandoraAstra`, 127.0.0.1:8810 atrás do Caddy existente; banco de produção
-vazio — 1º cadastro = OWNER do David, homologação visual pendente).
-v0.3 Creator está **em construção** (ainda não pronto). Estado detalhado em
-`STATUS.md` / `PROJECT_STATE.json`.
+Created by **David Ferreira Magalhães** (Brazil). This repository is a portfolio / starting-point codebase for other developers: clone it, run the shell locally in one command, plug in your own AI provider key, and build on top of it.
 
-## O que funciona nesta entrega
+<!-- Demo screenshot/GIF: see docs/demo-placeholder.md — a real capture is pending homologation; no fake image is shown here. -->
 
-- Cadastro/login/logout (PBKDF2, cookie HttpOnly, sessão revogável); 1º cadastro = **OWNER**.
-- Workspace automático por usuário; isolamento total de dados entre usuários (testado).
-- Home premium "O que vamos criar hoje?" com composer central, atalhos reais
-  (Nova conversa / Criar projeto / Escrever documento) e módulos futuros marcados
-  **"em breve"** desabilitados — nada fictício.
-- Projetos: criar/listar/abrir/excluir, editor de arquivos com números de linha,
-  upload com limite configurável, download ZIP real.
-- Conversas persistentes com histórico após relogar.
-- Chat IA via **Azure OpenAI Responses API** com streaming SSE, configurável por
-  ambiente (chave ou identidade gerenciada/IMDS). Em produção: GPT-6.3 Astra
-  (deployment `gpt-6.3-astra` em `pandora-astra-australiaeast`) via identidade
-  gerenciada da VM, sem chave — chamada real provada em 2026-12-23 (gap: usage/
-  tokens ainda não capturados, correção na v0.3 em construção). Sem configuração:
-  status honesto "IA não configurada", mensagem salva, erro claro — **nunca
-  resposta simulada**.
-- Planos starter/creator/pro/ultra/business com cotas por usuário/plano aplicadas
-  no backend (429 em PT-BR) e **usage_ledger**; painel Consumo com números reais.
-  Preços **propostos, não aprovados nem ativados** (Starter R$19,90 / Creator
-  R$49,90 / Pro R$99,90 / Ultra R$199,90 / Business R$499,90; `prices_active:
-  false`); botões de assinatura desabilitados com nota "pagamento em
-  configuração"; adaptadores Mercado Pago/Stripe prontos em
-  `app/services/billing.py` (só agem com env + preço aprovados).
-- Painel Tarefas com jobs reais (exportações ZIP, chamadas de IA).
-- `/health/live`, `/health/ready`, API `/api/v1`, erros padronizados, OpenAPI em `/docs`.
-- Tema escuro/claro persistido, sidebar recolhível, mobile com navegação inferior
-  (Início/Conversas/Criar/Projetos/Perfil), sem rolagem horizontal.
+> **Honest status:** prepared for homologation (visual approval by the author is pending). The hosted demo that used to run at `astra.lamayoai.com` is offline since 2026-12-26 (the Azure subscription behind it was disabled), so there is no live demo link today — run it locally instead, it takes one command.
 
-## Observabilidade, governor e alertas externos
+## What it does
 
-- **Governor** (`app/services/governor.py`): mede CPU/RAM/GPU/disco/filas
-  reais e organiza os trabalhos pesados em filas adaptativas por tipo
-  (chat/documents/media/render/indexing), com teto próprio por chamador
-  quando já existia (Builder 6, vídeo 3, transcrição 2 etc.). Chamadores
-  reais: chat/IA (`services/ai.py`), Builder, imagem SDXL, vídeo/TTS/
-  transcrição, build de executável, música, Office, design, Estúdio 3D,
-  pesquisa e Quality. Sem trava global: timeout de slot não bloqueia o
-  trabalho (fica contabilizado em `slot_timeouts`) e as cotas por
-  usuário/plano continuam aplicadas separadamente no backend.
-- **Observabilidade** (`app/services/observability.py`): logs JSON
-  sanitizados, métricas/latências/erros recentes em memória do processo,
-  visíveis no Painel Admin (Visão geral/Sistema) e em
-  `GET /api/v1/admin/observability`. `GET /api/v1/admin/health/detailed`
-  (somente OWNER) detalha banco, disco, filas, governor, e-mail, IA,
-  billing, manutenção e alertas — sem segredos. `/health/live` e
-  `/health/ready` seguem públicos e mínimos.
-- **Alertas externos** (`app/services/alerts.py`): erro repetido, job
-  falhando (registrado em `jobs.finish_job`), jobs falhando repetidos,
-  disco baixo, VRAM da GPU no teto e RAM crítica viram registro em
-  `system_alerts` (deduplicado por causa, cooldown de e-mail de 1h) e,
-  em severidade alta/crítica, e-mail para **usaesuporte@gmail.com** pela
-  rota Azure Email existente (identidade gerenciada; nenhum segredo no
-  corpo). Status honesto por alerta: `pending`/`sent`/`failed`/
-  `not_configured`/`not_required`. O agendador avalia a cada minuto;
-  o OWNER também pode usar `POST /api/v1/admin/alerts/check`,
-  `GET /api/v1/admin/alerts` e resolver em
-  `POST /api/v1/admin/alerts/{id}/resolve`.
-- **Ledger de custos**: os tokens gravados são reais (usage do
-  provedor). O preço oficial do GPT-6.3 Astra ainda não foi publicado,
-  portanto **nenhum custo monetário é calculado**: API/Admin/UI mostram
-  `not_estimated_no_official_price` com valor nulo. Qualquer conversão
-  tokens→dinheiro seria apenas uma estimativa sem base oficial e não é
-  apresentada como custo.
+- **Accounts & workspaces** — sign-up/login/logout (PBKDF2, HttpOnly cookie, revocable sessions), first account becomes OWNER, per-user data isolation, automatic workspace per user.
+- **AI chat** — persistent conversations with streaming (SSE) against the **Azure OpenAI Responses API**, configured by environment variables. Without a provider configured it says so honestly ("AI not configured") and never fakes a reply.
+- **Projects & editor** — create/list/open/delete projects, file editor with line numbers, uploads with configurable limits, real ZIP export.
+- **Creation modules** — routers/services/workers for images, voice, music, design, office documents, research, automations, flow editor, 3D studio and more (`app/routers/`, `app/services/`, `app/image_worker.py`, `app/voice_worker.py`).
+- **Plans, quotas & billing scaffolding** — per-user/per-plan quotas enforced in the backend with a usage ledger; Mercado Pago / Stripe adapters exist but only act when environment + approved prices are configured.
+- **Operations built in** — `/health/live`, `/health/ready`, OpenAPI at `/docs`, sanitized JSON logs, observability metrics, a resource "governor" with adaptive queues, and external alerts.
+- **Tests** — 43 test files under `tests/`, including executable/installer tests.
 
-## Como rodar
-
-Linux/macOS (teste local):
+## Run it in one command (local shell, no key needed)
 
 ```bash
-./start-local.sh            # http://127.0.0.1:8123
+git clone https://github.com/keday49c/pandora-astra.git
+cd pandora-astra
+./start-local.sh
+# → http://127.0.0.1:8123
 ```
 
-Windows Server 2025 (VM Azure, caminho padrão `F:\PandoraAstra` com o repo em `F:\PandoraAstra\repo`):
+`start-local.sh` creates `.venv`, installs `requirements.txt` (7 light dependencies) and starts Uvicorn on `127.0.0.1:8123`. Sign-up, projects, conversations and the editor work with **no API key at all**.
+
+### Enabling the AI chat (your own key)
+
+The AI chat needs **your own Azure OpenAI resource** — there is no shared/demo key in this repo. Copy `.env.example` to `.env` and set at minimum:
+
+```bash
+AZURE_OPENAI_ENDPOINT=https://<your-resource>.openai.azure.com
+AZURE_OPENAI_DEPLOYMENT=<your-deployment-name>
+AZURE_OPENAI_API_KEY=<your-key>
+```
+
+Optional integrations (image deployment, web search, Google OAuth, Mercado Pago, Stripe, Grok, Claude Opus) are listed in `.env.example` (~40 variables) and stay off until configured.
+
+## Where it runs
+
+| Target | How |
+|---|---|
+| **Local (Linux/macOS)** | `./start-local.sh` → `http://127.0.0.1:8123` |
+| **Local (Windows)** | `infrastructure/windows/Start-Pandora.ps1` |
+| **Server** | Any host that runs Python + Uvicorn (`uvicorn app.main:app`); put it behind your reverse proxy of choice |
+| **Windows desktop app** | PyInstaller onedir build + Inno Setup installer — see below |
+
+## Windows executable / installer
+
+The full factory is in `infrastructure/windows/`:
+
+- `pandora-astra.spec` — PyInstaller spec (onedir, bundles `frontend/`, entry `desktop_launcher.py`)
+- `pandora-astra.iss` — Inno Setup script (per-user install, no admin; user data in `%LOCALAPPDATA%\PandoraAstra\data`, kept on uninstall)
+- `build-installer.ps1` — reproducible build: venv + pinned PyInstaller, generated icon, smoke test (`/health/live`), installer (or installable ZIP if Inno Setup is absent), `release-manifest.json` + SHA-256 file
 
 ```powershell
-.\infrastructure\windows\Install-Pandora.ps1   # venv + dependências (1ª vez)
-.\infrastructure\windows\Start-Pandora.ps1     # idempotente
-.\infrastructure\windows\Status-Pandora.ps1
-.\infrastructure\windows\Stop-Pandora.ps1
+.\infrastructure\windows\build-installer.ps1
+# → dist\windows\PandoraAstra-Setup-<version>.exe (+ .sha256)
 ```
 
-## Configuração (variáveis de ambiente)
+A GitHub Actions workflow (`.github/workflows/build-windows.yml`, `windows-latest`, manual dispatch or `v*` tags) builds the same installer and publishes it as a GitHub Release with its SHA-256. **Note:** the installer is not code-signed, so Windows SmartScreen may warn on first run — verify the published SHA-256. And as above: the executable is the shell; AI chat still needs your own Azure OpenAI key.
 
-Veja `.env.example`. Principais: `PANDORA_HOST`, `PANDORA_PORT` (8123),
-`PANDORA_DATA_DIR`, `PANDORA_STORAGE_DIR`, `PANDORA_MAX_UPLOAD_MB`,
-`AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_DEPLOYMENT`, `AZURE_OPENAI_API_KEY`
-**ou** `AZURE_USE_MANAGED_IDENTITY=1`, `MERCADOPAGO_ACCESS_TOKEN`,
-`STRIPE_SECRET_KEY`. **Nenhum segredo no código ou no repositório.**
-
-## Testes
-
-```bash
-.venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest tests/ -q
-```
-
-## Estrutura
+## Architecture
 
 ```
-app/            backend FastAPI (config, db, security, routers, services)
-frontend/       SPA estática (HTML/CSS/JS vanilla, sem build step)
-infrastructure/ scripts PowerShell para Windows
-tests/          pytest (TestClient)
+app/
+  main.py            FastAPI app, health endpoints, version
+  config.py db.py security.py deps.py
+  routers/           31 API routers (auth, conversations, projects, images,
+                     voice/media, billing, admin, builder, flow, studio3d, …)
+  services/          business logic (ai, quotas, billing, governor,
+                     observability, quality/secret-scanning, …)
+  image_worker.py voice_worker.py
+frontend/            own HTML/CSS/JS PWA (service worker, i18n, voice mode,
+                     canvas editor, 3D studio, download page)
+infrastructure/windows/  PyInstaller + Inno Setup desktop build
+tests/               43 test files
 ```
+
+## Stack
+
+Python · FastAPI · Uvicorn · Pydantic · httpx · Pillow · cryptography · vanilla JS PWA · PyInstaller · Inno Setup · Azure OpenAI (Responses API, bring your own key)
+
+## Author
+
+**David Ferreira Magalhães** — programmer, developer and creator (São Gonçalo, Rio de Janeiro, Brazil). Pandora Astra is one of his portfolio projects, published as a starting point for other developers.
+
+## License
+
+[MIT](LICENSE) © 2026 David Ferreira Magalhães. Use it, fork it, build on it — keep the copyright notice.
